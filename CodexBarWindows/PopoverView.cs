@@ -16,10 +16,10 @@ internal sealed class PopoverView : Control
     private readonly List<(Rectangle Bounds, string Text)> _tips = new();
     public bool Compact { get; private set; } = true;
     public event Action? LayoutChanged;
-    public int PreferredLogicalWidth => Compact ? 64 + CompactColumnStep * CompactColumns().Count : 820;
+    public int PreferredLogicalWidth => Compact ? 9 + CompactNameWidth + 8 + CompactColumnStep * CompactColumns().Count - (CompactColumnStep - CompactColumnWidth) + 9 : 820;
 
     // 縮小表示の寸法（論理ピクセル）。列は「5時間・週間・モデル別の週間枠」。
-    private const int CompactNameWidth = 46, CompactColumnWidth = 64, CompactColumnStep = 72, CompactRowHeight = 24, CompactRowsTop = 21;
+    private const int CompactNameWidth = 54, CompactColumnWidth = 78, CompactColumnStep = 88, CompactRowHeight = 27, CompactRowsTop = 24;
 
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public bool ShowCodex
@@ -178,17 +178,17 @@ internal sealed class PopoverView : Control
 
     private void DrawCompact(Graphics g, int w, int h)
     {
-        Button(g, new Rectangle(w - 21, 4, 16, 16), "×", () => FindForm()?.Hide(), compact: true);
+        Button(g, new Rectangle(w - 23, 4, 18, 18), "×", () => FindForm()?.Hide(), compact: true);
         var columns = CompactColumns();
         int ColumnX(int i) => 9 + CompactNameWidth + 8 + i * CompactColumnStep;
         for (var i = 0; i < columns.Count; i++)
-            TextAt(g, columns[i].Label, ColumnX(i), 5, CompactColumnWidth, 14, 6.5f, false, CodexColors.MutedText);
+            TextAt(g, columns[i].Label, ColumnX(i), 5, CompactColumnWidth - (i == columns.Count - 1 ? 14 : 0), 16, 7.5f, false, CodexColors.MutedText);
 
         var y = CompactRowsTop;
         foreach (var s in CompactProviders())
         {
             var accent = s.ProviderId == "codex" ? Color.FromArgb(119, 226, 206) : Color.FromArgb(236, 177, 143);
-            TextAt(g, s.DisplayName, 9, y, CompactNameWidth, 17, 8.5f, true, accent);
+            TextAt(g, s.DisplayName, 9, y, CompactNameWidth, 19, 9.5f, true, accent);
             _tips[^1] = (_tips[^1].Bounds, $"{s.DisplayName} {s.Plan}  ·  {s.Summary}  ·  {(s.ProviderId == "codex" ? "ログ" : "取得")} {s.RefreshedAt.LocalDateTime:M/d HH:mm}");
             var anyMeter = false;
             for (var i = 0; i < columns.Count; i++)
@@ -197,28 +197,28 @@ internal sealed class PopoverView : Control
                 if (meter is null)
                 {
                     // 5時間・週間の欄が無いときだけ「—」を出す。モデル別の欄は、その社に枠が無ければ空ける。
-                    if (i < 2) TextAt(g, "—", ColumnX(i), y, CompactColumnWidth, 17, 9, true, CodexColors.MutedText);
+                    if (i < 2) TextAt(g, "—", ColumnX(i), y, CompactColumnWidth, 19, 10, true, CodexColors.MutedText);
                     continue;
                 }
                 anyMeter = true;
                 var x = ColumnX(i);
                 var expired = meter.ResetsAt <= DateTimeOffset.Now;
-                TextAt(g, meter.UsedPercent is double used ? $"{used:0}%" : "—", x, y, 34, 17, 9, true,
+                TextAt(g, meter.UsedPercent is double used ? $"{used:0}%" : "—", x, y, 38, 19, 10, true,
                     expired ? CodexColors.MutedText : accent);
-                TextAt(g, meter.ResetsAt is { } reset ? (expired ? "済" : ShortRemaining(reset)) : "", x + 30, y + 1, CompactColumnWidth - 30, 16, 6.5f, false,
+                TextAt(g, meter.ResetsAt is { } reset ? (expired ? "済" : ShortRemaining(reset)) : "", x + 36, y + 1, CompactColumnWidth - 36, 18, 7.5f, false,
                     CodexColors.MutedText, true);
-                _tips[^1] = (new Rectangle(x, y, CompactColumnWidth, 20), meter.ResetsAt is { } r
+                _tips[^1] = (new Rectangle(x, y, CompactColumnWidth, 23), meter.ResetsAt is { } r
                     ? $"{meter.Name}  {meter.UsedPercent:0.#}% 使用  ·  リセット {r.LocalDateTime:M/d HH:mm}{(expired ? "（済み・次の記録を待機）" : "")}"
                     : meter.Summary);
-                Glass(g, new Rectangle(x, y + 18, CompactColumnWidth, 3), 1, Color.FromArgb(28, 225, 237, 249));
+                Glass(g, new Rectangle(x, y + 20, CompactColumnWidth, 3), 1, Color.FromArgb(28, 225, 237, 249));
                 if (meter.UsedPercent is double value && value > 0)
                 {
                     using var fill = new SolidBrush(expired ? CodexColors.Offline : value >= 90 ? CodexColors.Error : accent);
-                    g.FillRectangle(fill, x, y + 18, Math.Max(2, CompactColumnWidth * (float)Math.Clamp(value / 100, 0, 1)), 3);
+                    g.FillRectangle(fill, x, y + 20, Math.Max(2, CompactColumnWidth * (float)Math.Clamp(value / 100, 0, 1)), 3);
                 }
             }
             if (!anyMeter && s.Status != ProviderStatus.Available)
-                TextAt(g, s.Summary, ColumnX(0) + 22, y, w - ColumnX(0) - 30, 17, 7, false, CodexColors.MutedText);
+                TextAt(g, s.Summary, ColumnX(0) + 22, y, w - ColumnX(0) - 30, 19, 8, false, CodexColors.MutedText);
             y += CompactRowHeight;
         }
     }
@@ -297,7 +297,7 @@ internal sealed class PopoverView : Control
 
     private void TextAt(Graphics g, string text, int x, int y, int w, int h, float size, bool bold = false, Color? color = null, bool right = false)
     {
-        using var font = new Font("Yu Gothic UI", size, bold ? FontStyle.Bold : FontStyle.Regular);
+        using var font = UiFont(size, bold ? FontStyle.Bold : FontStyle.Regular);
         using var brush = new SolidBrush(color ?? CodexColors.Text);
         using var format = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap,
             Alignment = right ? StringAlignment.Far : StringAlignment.Near, LineAlignment = StringAlignment.Center };
@@ -306,12 +306,18 @@ internal sealed class PopoverView : Control
         _tips.Add((rect, text));
     }
 
+    /// <summary>
+    /// 文字の大きさを 96 DPI のポイントで受け取り、ピクセルで作る。描画先の Graphics の DPI はシステムの DPI
+    /// （メイン画面の拡大率）になるため、ポイントのままだと ScaleTransform の拡大と二重にかかる。
+    /// </summary>
+    private static Font UiFont(float points, FontStyle style) => new("Yu Gothic UI", points * 96f / 72f, style, GraphicsUnit.Pixel);
+
     private void Button(Graphics g, Rectangle bounds, string label, Action action, Color? color = null, bool compact = false)
     {
         Glass(g, bounds, compact ? 4 : 8, color ?? Color.FromArgb(24, 225, 239, 255));
         if (compact)
         {
-            using var font = new Font("Yu Gothic UI", 7, FontStyle.Bold);
+            using var font = UiFont(7.5f, FontStyle.Bold);
             using var brush = new SolidBrush(CodexColors.Text);
             using var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
             g.DrawString(label, font, brush, bounds, format);

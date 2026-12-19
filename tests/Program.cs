@@ -6,6 +6,21 @@ using CodexBarWindows.Services;
 internal static class Program
 {
     private static int _checks;
+    private static byte[] RenderAt(Control view, float dpi)
+    {
+        using var bitmap = new Bitmap(view.Width, view.Height);
+        bitmap.SetResolution(dpi, dpi);
+        using (var g = Graphics.FromImage(bitmap))
+        {
+            var onPaint = typeof(Control).GetMethod("OnPaint", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            onPaint.Invoke(view, [new PaintEventArgs(g, new Rectangle(Point.Empty, view.Size))]);
+        }
+        using var stream = new MemoryStream();
+        bitmap.SetResolution(96, 96);
+        bitmap.Save(stream, System.Drawing.Imaging.ImageFormat.Bmp);
+        return stream.ToArray();
+    }
+
     private static void Check(bool condition, string label)
     {
         if (!condition) throw new Exception(label);
@@ -73,14 +88,16 @@ internal static class Program
         form.SetSnapshots([codex, claude], "");
         form.Size = new Size(form.PreferredLogicalWidth, form.PreferredLogicalHeight);
         // 列は 5時間・週間・Sonnet・Opus。行は Claude だけ。
-        if (!args.Contains("--live")) Check(form.Size == new Size(64 + 72 * 4, 49), "compact Claude-only size");
+        if (!args.Contains("--live")) Check(form.Size == new Size(9 + 54 + 8 + 88 * 4 - 10 + 9, 55), "compact Claude-only size");
         using (var claudeOnly = new Bitmap(form.Width, form.Height))
         {
             form.DrawToBitmap(claudeOnly, new Rectangle(Point.Empty, form.Size));
             claudeOnly.Save(args.Contains("--live") ? ".tmp/compact-claude-live.png" : ".tmp/compact-claude-test.png");
         }
+        // 描画先の DPI（メイン画面の拡大率）で文字の大きさが変わらないこと。変わると縮小表示の文字が切れる。
+        Check(RenderAt(form, 96).SequenceEqual(RenderAt(form, 120)), "text size does not depend on the system DPI");
         form.ShowCodex = true;
-        Check(form.PreferredLogicalHeight == 73 && ViewPrefs.LoadShowCodex(), "showing Codex adds a row and is remembered");
+        Check(form.PreferredLogicalHeight == 82 && ViewPrefs.LoadShowCodex(), "showing Codex adds a row and is remembered");
         form.Size = new Size(form.PreferredLogicalWidth, form.PreferredLogicalHeight);
         using var bitmap = new Bitmap(form.Width, form.Height);
         form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size));
