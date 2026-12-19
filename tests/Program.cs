@@ -66,25 +66,38 @@ internal static class Program
             Check(codex.Windows.Any(w => w.Kind == WindowKind.Weekly), "live Codex weekly quota");
         }
         Directory.CreateDirectory(".tmp");
-        using var form = new PopoverView(() => { }, () => { }, () => { }) { Size = new Size(520, 300) };
-        form.SetSnapshots([codex, claude], "5分ごとに自動更新 · マウスホイールでスクロール");
+        ViewPrefs.FilePath = Path.GetFullPath(".tmp/view-test.txt");
+        File.Delete(ViewPrefs.FilePath);
+        using var form = new PopoverView(() => { }, () => { }, () => { });
+        Check(!form.ShowCodex, "compact view shows only Claude by default");
+        form.SetSnapshots([codex, claude], "");
+        form.Size = new Size(form.PreferredLogicalWidth, form.PreferredLogicalHeight);
+        // 列は 5時間・週間・Sonnet・Opus。行は Claude だけ。
+        if (!args.Contains("--live")) Check(form.Size == new Size(64 + 72 * 4, 49), "compact Claude-only size");
+        using (var claudeOnly = new Bitmap(form.Width, form.Height))
+        {
+            form.DrawToBitmap(claudeOnly, new Rectangle(Point.Empty, form.Size));
+            claudeOnly.Save(args.Contains("--live") ? ".tmp/compact-claude-live.png" : ".tmp/compact-claude-test.png");
+        }
+        form.ShowCodex = true;
+        Check(form.PreferredLogicalHeight == 73 && ViewPrefs.LoadShowCodex(), "showing Codex adds a row and is remembered");
+        form.Size = new Size(form.PreferredLogicalWidth, form.PreferredLogicalHeight);
         using var bitmap = new Bitmap(form.Width, form.Height);
         form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size));
         bitmap.Save(args.Contains("--live") ? ".tmp/overview-live.png" : ".tmp/overview-test.png");
-        Check(bitmap.Width == 520, "compact overview render");
         using var window = new StatusForm(() => { }, () => { }, () => { });
         window.SetSnapshots([codex, claude], "");
+        var compactSize = window.Size;
         var view = window.Controls[0];
         var mouseDown = typeof(Control).GetMethod("OnMouseDown", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
-        using var initial = new Bitmap(window.Width, window.Height);
-        view.DrawToBitmap(initial, new Rectangle(Point.Empty, view.Size));
-        mouseDown.Invoke(view, [new MouseEventArgs(MouseButtons.Left, 1, 350, 20, 0)]);
-        Check(window.Width == 820, "details expands window");
+        mouseDown.Invoke(view, [new MouseEventArgs(MouseButtons.Left, 2, 100, 30, 0)]);
+        Check(window.Width == 820, "double-click expands to details");
         using var expanded = new Bitmap(window.Width, window.Height);
         view.DrawToBitmap(expanded, new Rectangle(Point.Empty, view.Size));
         expanded.Save(".tmp/overview-expanded.png");
         mouseDown.Invoke(view, [new MouseEventArgs(MouseButtons.Left, 1, 240, 35, 0)]);
-        Check(window.Size == new Size(520, 300), "compact button restores window");
+        Check(window.Size == compactSize, "compact button restores window");
+        File.Delete(ViewPrefs.FilePath);
         Console.WriteLine($"{_checks} checks passed.");
     }
 }

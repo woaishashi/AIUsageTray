@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using CodexBarWindows.Providers;
+using CodexBarWindows.Services;
 
 namespace CodexBarWindows;
 
@@ -15,13 +16,47 @@ internal sealed class PopoverView : Control
     private readonly List<(Rectangle Bounds, string Text)> _tips = new();
     public bool Compact { get; private set; } = true;
     public event Action? LayoutChanged;
-    public int PreferredLogicalWidth => Compact ? 520 : 820;
+    public int PreferredLogicalWidth => Compact ? 64 + CompactColumnStep * CompactColumns().Count : 820;
+
+    // 縮小表示の寸法（論理ピクセル）。列は「5時間・週間・モデル別の週間枠」。
+    private const int CompactNameWidth = 46, CompactColumnWidth = 64, CompactColumnStep = 72, CompactRowHeight = 24, CompactRowsTop = 21;
+
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public bool ShowCodex
+    {
+        get => _showCodex;
+        set
+        {
+            if (_showCodex == value) return;
+            _showCodex = value;
+            ViewPrefs.SaveShowCodex(value);
+            LayoutChanged?.Invoke();
+            Invalidate();
+        }
+    }
+    private bool _showCodex = ViewPrefs.LoadShowCodex();
 
     public PopoverView(Action refresh, Action settings, Action exit)
     {
         _refresh = refresh; _settings = settings; _exit = exit;
         DoubleBuffered = true;
         SetStyle(ControlStyles.ResizeRedraw, true);
+        var codexItem = new ToolStripMenuItem("Codex も表示") { CheckOnClick = true };
+        codexItem.CheckedChanged += (_, _) => ShowCodex = codexItem.Checked;
+        var layoutItem = new ToolStripMenuItem("", null, (_, _) => ToggleLayout());
+        ContextMenuStrip = new ContextMenuStrip();
+        ContextMenuStrip.Items.AddRange(new ToolStripItem[]
+        {
+            codexItem, layoutItem, new ToolStripSeparator(),
+            new ToolStripMenuItem(UiText.Refresh, null, (_, _) => _refresh()),
+            new ToolStripMenuItem(UiText.OpenConfigFolder, null, (_, _) => _settings()),
+            new ToolStripMenuItem(UiText.Exit, null, (_, _) => _exit()),
+        });
+        ContextMenuStrip.Opening += (_, _) =>
+        {
+            codexItem.Checked = ShowCodex;
+            layoutItem.Text = Compact ? "詳細表示" : "縮小表示";
+        };
     }
 
     public void SetSnapshots(IReadOnlyList<ProviderSnapshot> snapshots, string message)
@@ -29,7 +64,7 @@ internal sealed class PopoverView : Control
         _snapshots = snapshots; _message = message; Invalidate();
     }
 
-    public int PreferredLogicalHeight => Compact ? 300 : Math.Clamp(157 + _snapshots
+    public int PreferredLogicalHeight => Compact ? CompactRowsTop + CompactRowHeight * CompactProviders().Count + 4 : Math.Clamp(157 + _snapshots
         .Where(s => s.ProviderId is "codex" or "claude")
         .Select(CardHeight).DefaultIfEmpty(420).Max(), 580, 760);
 
@@ -55,7 +90,7 @@ internal sealed class PopoverView : Control
         Glow(g, new Rectangle(-100, -180, 700, 660), Color.FromArgb(50, 48, 206, 181));
         Glow(g, new Rectangle(w - 440, 80, 620, 620), Color.FromArgb(40, 146, 108, 225));
         using (var edge = new Pen(Color.FromArgb(95, 214, 234, 247)))
-            g.DrawRoundedRectangle(edge, new Rectangle(1, 1, w - 3, h - 3), 18);
+            g.DrawRoundedRectangle(edge, new Rectangle(1, 1, w - 3, h - 3), Compact ? 11 : 18);
 
         if (Compact)
         {
@@ -108,7 +143,7 @@ internal sealed class PopoverView : Control
         Button(g, new Rectangle(w - 97, h - 52, 70, 32), "終了", _exit);
     }
 
-    private void ToggleLayout()
+    public void ToggleLayout()
     {
         Compact = !Compact;
         _scroll = 0;
@@ -116,57 +151,82 @@ internal sealed class PopoverView : Control
         Invalidate();
     }
 
+    private List<ProviderSnapshot> CompactProviders()
+    {
+        var ids = ShowCodex ? new[] { "codex", "claude" } : new[] { "claude" };
+        return ids.Select(id => _snapshots.FirstOrDefault(s => s.ProviderId == id)
+            ?? new ProviderSnapshot(id, id == "codex" ? "Codex" : "Claude", ProviderStatus.Pending,
+                UiText.Checking, "", Array.Empty<UsageWindow>(), DateTimeOffset.Now)).ToList();
+    }
+
+    /// <summary>列の見出しと、その列に入る枠を選ぶ条件。モデル別の枠は届いた名前のまま列にする。</summary>
+    private List<(string Label, Func<UsageWindow, bool> Match)> CompactColumns()
+    {
+        var columns = new List<(string, Func<UsageWindow, bool>)>
+        {
+            ("5時間", m => m.Kind == WindowKind.Session),
+            ("週間", m => m.Kind == WindowKind.Weekly),
+        };
+        foreach (var name in CompactProviders().SelectMany(p => p.Windows)
+                     .Where(m => m.Kind == WindowKind.ModelWeekly).Select(m => m.Name).Distinct().Take(3))
+            columns.Add((ShortModelName(name), m => m.Kind == WindowKind.ModelWeekly && m.Name == name));
+        return columns;
+    }
+
+    private static string ShortModelName(string name) =>
+        name.StartsWith("週間 (", StringComparison.Ordinal) && name.EndsWith(')') ? name[4..^1] : name;
+
     private void DrawCompact(Graphics g, int w, int h)
     {
-        TextAt(g, "AIUsageTray", 15, 9, 150, 28, 10, true);
-        Button(g, new Rectangle(w - 193, 10, 53, 27), "詳細", ToggleLayout);
-        Button(g, new Rectangle(w - 132, 10, 53, 27), "更新", _refresh);
-        Button(g, new Rectangle(w - 71, 10, 25, 27), "−", () => { if (FindForm() is { } f) f.WindowState = FormWindowState.Minimized; });
-        Button(g, new Rectangle(w - 38, 10, 25, 27), "×", () => FindForm()?.Hide());
-        var ids = new[] { "codex", "claude" };
-        var cardWidth = (w - 34) / 2;
-        for (var i = 0; i < ids.Length; i++)
+        Button(g, new Rectangle(w - 21, 4, 16, 16), "×", () => FindForm()?.Hide(), compact: true);
+        var columns = CompactColumns();
+        int ColumnX(int i) => 9 + CompactNameWidth + 8 + i * CompactColumnStep;
+        for (var i = 0; i < columns.Count; i++)
+            TextAt(g, columns[i].Label, ColumnX(i), 5, CompactColumnWidth, 14, 6.5f, false, CodexColors.MutedText);
+
+        var y = CompactRowsTop;
+        foreach (var s in CompactProviders())
         {
-            var s = _snapshots.FirstOrDefault(s => s.ProviderId == ids[i])
-                ?? new ProviderSnapshot(ids[i], i == 0 ? "Codex" : "Claude", ProviderStatus.Unavailable,
-                    "設定で無効", "", Array.Empty<UsageWindow>(), DateTimeOffset.Now);
-            var card = new Rectangle(12 + i * (cardWidth + 10), 48, cardWidth, 208);
-            var accent = i == 0 ? Color.FromArgb(119, 226, 206) : Color.FromArgb(236, 177, 143);
-            Glass(g, card, 12, Color.FromArgb(25, 228, 242, 255));
-            var x = card.Left + 12; var width = card.Width - 24;
-            TextAt(g, s.DisplayName, x, 57, 112, 27, 12, true, accent);
-            TextAt(g, s.Plan ?? "—", x + 112, 60, width - 112, 23, 8, false, CodexColors.MutedText, true);
-            TextAt(g, s.Summary, x, 85, width, 21, 8, false, CodexColors.MutedText);
-            var y = 112;
-            foreach (var kind in new[] { WindowKind.Session, WindowKind.Weekly })
+            var accent = s.ProviderId == "codex" ? Color.FromArgb(119, 226, 206) : Color.FromArgb(236, 177, 143);
+            TextAt(g, s.DisplayName, 9, y, CompactNameWidth, 17, 8.5f, true, accent);
+            _tips[^1] = (_tips[^1].Bounds, $"{s.DisplayName} {s.Plan}  ·  {s.Summary}  ·  {(s.ProviderId == "codex" ? "ログ" : "取得")} {s.RefreshedAt.LocalDateTime:M/d HH:mm}");
+            var anyMeter = false;
+            for (var i = 0; i < columns.Count; i++)
             {
-                var meter = s.Windows.FirstOrDefault(m => m.Kind == kind);
-                var expired = meter?.ResetsAt <= DateTimeOffset.Now;
-                TextAt(g, kind == WindowKind.Session ? "5時間" : "週間", x, y, 70, 21, 9, true);
-                TextAt(g, meter?.UsedPercent is double used ? $"{used:0.#}% 使用" : "—", x + 76, y, width - 76, 21, 9, true,
-                    expired ? CodexColors.MutedText : accent, true);
-                Glass(g, new Rectangle(x, y + 25, width, 5), 2, Color.FromArgb(28, 225, 237, 249));
-                if (meter?.UsedPercent is double value && value > 0)
+                var meter = s.Windows.FirstOrDefault(columns[i].Match);
+                if (meter is null)
+                {
+                    // 5時間・週間の欄が無いときだけ「—」を出す。モデル別の欄は、その社に枠が無ければ空ける。
+                    if (i < 2) TextAt(g, "—", ColumnX(i), y, CompactColumnWidth, 17, 9, true, CodexColors.MutedText);
+                    continue;
+                }
+                anyMeter = true;
+                var x = ColumnX(i);
+                var expired = meter.ResetsAt <= DateTimeOffset.Now;
+                TextAt(g, meter.UsedPercent is double used ? $"{used:0}%" : "—", x, y, 34, 17, 9, true,
+                    expired ? CodexColors.MutedText : accent);
+                TextAt(g, meter.ResetsAt is { } reset ? (expired ? "済" : ShortRemaining(reset)) : "", x + 30, y + 1, CompactColumnWidth - 30, 16, 6.5f, false,
+                    CodexColors.MutedText, true);
+                _tips[^1] = (new Rectangle(x, y, CompactColumnWidth, 20), meter.ResetsAt is { } r
+                    ? $"{meter.Name}  {meter.UsedPercent:0.#}% 使用  ·  リセット {r.LocalDateTime:M/d HH:mm}{(expired ? "（済み・次の記録を待機）" : "")}"
+                    : meter.Summary);
+                Glass(g, new Rectangle(x, y + 18, CompactColumnWidth, 3), 1, Color.FromArgb(28, 225, 237, 249));
+                if (meter.UsedPercent is double value && value > 0)
                 {
                     using var fill = new SolidBrush(expired ? CodexColors.Offline : value >= 90 ? CodexColors.Error : accent);
-                    g.FillRectangle(fill, x + 1, y + 26, Math.Max(2, (width - 2) * (float)Math.Clamp(value / 100, 0, 1)), 3);
+                    g.FillRectangle(fill, x, y + 18, Math.Max(2, CompactColumnWidth * (float)Math.Clamp(value / 100, 0, 1)), 3);
                 }
-                var detail = meter?.ResetsAt is { } reset
-                    ? expired ? "リセット済み · 更新待ち" : Remaining(reset) + "でリセット"
-                    : meter is not null ? meter.Summary
-                    : s.ProviderId == "codex" && s.Windows.Count > 0 ? "取得元に提供なし" : "未取得";
-                TextAt(g, detail, x, y + 31, width, 19, 7.5f, false, CodexColors.MutedText);
-                y += 49;
             }
-            var model = s.ProviderId == "codex" ? s.Model ?? "モデル未取得"
-                : s.Windows.Any(m => m.Kind == WindowKind.ModelWeekly) ? "モデル別使用量は「詳細」へ"
-                : s.Status == ProviderStatus.Available ? "モデル枠の提供なし" : "接続後に取得";
-            TextAt(g, model, x, 212, width, 22, 8, true);
-            TextAt(g, $"{(i == 0 ? "ログ" : "取得")} {s.RefreshedAt.LocalDateTime:M/d HH:mm}", x, 234, width, 18, 7.5f, false, CodexColors.MutedText);
+            if (!anyMeter && s.Status != ProviderStatus.Available)
+                TextAt(g, s.Summary, ColumnX(0) + 22, y, w - ColumnX(0) - 30, 17, 7, false, CodexColors.MutedText);
+            y += CompactRowHeight;
         }
-        TextAt(g, _message, 15, h - 32, w - 163, 24, 7.5f, false, CodexColors.MutedText);
-        Button(g, new Rectangle(w - 143, h - 33, 59, 25), "設定", _settings);
-        Button(g, new Rectangle(w - 74, h - 33, 59, 25), "終了", _exit);
+    }
+
+    private static string ShortRemaining(DateTimeOffset reset)
+    {
+        var span = reset - DateTimeOffset.Now;
+        return span.TotalDays >= 1 ? $"{(int)span.TotalDays}日{span.Hours}h" : $"{(int)span.TotalHours}:{span.Minutes:00}";
     }
 
     private static int CardHeight(ProviderSnapshot s) => 266 + Meters(s).Count * 77;
@@ -246,10 +306,17 @@ internal sealed class PopoverView : Control
         _tips.Add((rect, text));
     }
 
-    private void Button(Graphics g, Rectangle bounds, string label, Action action, Color? color = null)
+    private void Button(Graphics g, Rectangle bounds, string label, Action action, Color? color = null, bool compact = false)
     {
-        Glass(g, bounds, 8, color ?? Color.FromArgb(24, 225, 239, 255));
-        TextAt(g, label, bounds.X + 6, bounds.Y, bounds.Width - 12, bounds.Height, 8, true);
+        Glass(g, bounds, compact ? 4 : 8, color ?? Color.FromArgb(24, 225, 239, 255));
+        if (compact)
+        {
+            using var font = new Font("Yu Gothic UI", 7, FontStyle.Bold);
+            using var brush = new SolidBrush(CodexColors.Text);
+            using var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+            g.DrawString(label, font, brush, bounds, format);
+        }
+        else TextAt(g, label, bounds.X + 6, bounds.Y, bounds.Width - 12, bounds.Height, 8, true);
         _targets.Add((bounds, action));
     }
 
@@ -284,6 +351,7 @@ internal sealed class PopoverView : Control
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
+        DragIfMoved(e);
         var point = new Point((int)(e.X / (DeviceDpi / 96f)), (int)(e.Y / (DeviceDpi / 96f)));
         Cursor = _targets.Any(t => t.Bounds.Contains(point)) ? Cursors.Hand : Cursors.Default;
         var tip = _tips.FirstOrDefault(t => t.Bounds.Contains(point)).Text ?? "";
@@ -294,13 +362,29 @@ internal sealed class PopoverView : Control
     {
         base.OnMouseDown(e);
         if (e.Button != MouseButtons.Left) return;
+        if (e.Clicks >= 2) { ToggleLayout(); return; }
         var point = new Point((int)(e.X / (DeviceDpi / 96f)), (int)(e.Y / (DeviceDpi / 96f)));
         foreach (var target in _targets) if (target.Bounds.Contains(point)) { target.Action(); return; }
-        if (point.Y < (Compact ? 46 : 85) && FindForm() is { } form)
-        {
-            NativeMethods.ReleaseCapture();
-            NativeMethods.SendMessage(form.Handle, NativeMethods.WmNcLButtonDown, NativeMethods.HtCaption, IntPtr.Zero);
-        }
+        // 動かし始めてから移動に入る。すぐ移動に入ると、ダブルクリックが届かない。
+        if (Compact || point.Y < 85) _dragFrom = e.Location;
+    }
+
+    private Point? _dragFrom;
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        _dragFrom = null;
+    }
+
+    private void DragIfMoved(MouseEventArgs e)
+    {
+        if (_dragFrom is not { } from || e.Button != MouseButtons.Left) return;
+        if (Math.Abs(e.X - from.X) < SystemInformation.DragSize.Width && Math.Abs(e.Y - from.Y) < SystemInformation.DragSize.Height) return;
+        _dragFrom = null;
+        if (FindForm() is not { } form) return;
+        NativeMethods.ReleaseCapture();
+        NativeMethods.SendMessage(form.Handle, NativeMethods.WmNcLButtonDown, NativeMethods.HtCaption, IntPtr.Zero);
     }
 
     private static void OpenUrl(string url)

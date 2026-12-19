@@ -34,6 +34,7 @@ internal sealed class StatusForm : Form
         };
         Controls.Add(_view);
         _view.LayoutChanged += ApplyViewSize;
+        ApplyViewSize();
 
         KeyDown += (_, args) =>
         {
@@ -80,7 +81,7 @@ internal sealed class StatusForm : Form
     protected override void OnResize(EventArgs e)
     {
         base.OnResize(e);
-        using var path = RoundedRectanglePath(new Rectangle(Point.Empty, Size), 14);
+        using var path = RoundedRectanglePath(new Rectangle(Point.Empty, Size), _view?.Compact == false ? 14 : 10);
         Region?.Dispose();
         Region = new Region(path);
     }
