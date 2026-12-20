@@ -16,6 +16,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly StatusForm _statusForm;
     private readonly ProviderCoordinator _providerCoordinator;
     private readonly ConfigLocator _configLocator;
+    private readonly DeviceGaugeLink _gaugeLink = new();
     private System.Windows.Forms.Timer? _autoRefreshTimer;
     private System.Windows.Forms.Timer? _resetNotificationTimer;
     private readonly Dictionary<string, DateTimeOffset> _notifiedResetKeys = new(StringComparer.Ordinal);
@@ -164,6 +165,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             SetTrayIcon(_snapshots);
             UpdateTrayText(_snapshots);
             _statusForm.SetSnapshots(_snapshots, UiText.Refreshed);
+            _gaugeLink.Update(_snapshots);
             CheckResetNotifications();
         }
         catch (OperationCanceledException)
@@ -260,6 +262,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _resetNotificationTimer?.Stop();
         _resetNotificationTimer?.Dispose();
         _refreshCancellation?.Cancel();
+        _gaugeLink.Dispose();
         _statusForm.AllowClose();
         _statusForm.Dispose();
         _notifyIcon.Visible = false;
@@ -364,6 +367,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             _resetNotificationTimer?.Dispose();
             _refreshCancellation?.Cancel();
             _refreshCancellation?.Dispose();
+            _gaugeLink.Dispose();
             _statusForm.AllowClose();
             _statusForm.Dispose();
             _notifyIcon.Dispose();

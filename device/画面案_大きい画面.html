@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI残量計 画面案（大きい画面）</title>
+<style>
+  :root { --ink:#1d1d1f; --sub:#5f6368; --line:#d9d6cf; --paper:#f4f2ed; --card:#ffffff; }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:32px 24px 56px; background:var(--paper); color:var(--ink);
+         font-family:"Yu Gothic UI","Hiragino Sans","Meiryo",sans-serif; line-height:1.7; }
+  main { max-width:1000px; margin:0 auto; }
+  h1 { font-size:24px; margin:0 0 4px; }
+  p.lead { margin:0 0 24px; color:var(--sub); font-size:14px; }
+  .row { display:flex; flex-wrap:wrap; gap:24px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:20px 24px 24px; flex:1 1 320px; min-width:0; }
+  .card h2 { margin:0 0 2px; font-size:17px; }
+  .card h2 span { display:inline-block; min-width:28px; height:28px; line-height:28px; text-align:center;
+                  border-radius:50%; background:var(--ink); color:#fff; font-size:15px; margin-right:8px; }
+  .card p { margin:0 0 16px; font-size:13px; color:var(--sub); }
+  .panel { display:block; margin:0 auto; width:68mm; height:121mm; background:#000; border-radius:2mm;
+           box-shadow:0 0 0 1.5mm #1b1b1e, 0 0 0 1.8mm #55555b; }
+  ul { margin:18px 0 0; padding-left:1.2em; font-size:13px; }
+  .note { font-size:12px; color:var(--sub); margin-top:20px; }
+  svg text { font-family:"Yu Gothic UI","Hiragino Sans","Meiryo",sans-serif; font-weight:600; }
+  svg .num { font-family:"Segoe UI","Helvetica Neue",Arial,sans-serif; font-weight:700; }
+</style>
+</head>
+<body>
+<main>
+<h1>AI残量計　画面案（大きい画面・縦置き）</h1>
+<p class="lead">実物の大きさ（縦 約121mm × 横 約68mm、5.5インチ・縦長と見て作図）。数字は見本です。色は残り50%以上が緑、20〜50%が橙、20%未満が赤。</p>
+
+<div class="row">
+  <section class="card">
+    <h2><span>1</span>輪を二つ</h2>
+    <p>上が Claude、下が Codex。輪が5時間枠の残り、下の細い帯が週枠の残り。離れた場所からも読める。</p>
+    <svg class="panel" viewBox="0 0 360 640">
+      <rect width="360" height="640" fill="#000"/>
+      <text x="24" y="44" font-size="17" fill="#9aa0a6">AI 残量</text>
+      <text x="336" y="44" font-size="17" fill="#9aa0a6" text-anchor="end" class="num">22:14</text>
+
+      <circle cx="180" cy="184" r="100" fill="none" stroke="#26262b" stroke-width="18"/>
+      <circle cx="180" cy="184" r="100" fill="none" stroke="#3ddc84" stroke-width="18" pathLength="100" stroke-dasharray="62 100" transform="rotate(-90 180 184)"/>
+      <text x="180" y="142" font-size="18" fill="#9aa0a6" text-anchor="middle">Claude</text>
+      <text x="172" y="212" font-size="76" fill="#fff" text-anchor="middle" class="num">62</text>
+      <text x="228" y="212" font-size="24" fill="#9aa0a6" text-anchor="middle" class="num">%</text>
+      <text x="180" y="244" font-size="15" fill="#3ddc84" text-anchor="middle">あと 2時間14分</text>
+      <text x="60" y="320" font-size="15" fill="#9aa0a6">週</text>
+      <rect x="86" y="308" width="180" height="12" rx="6" fill="#26262b"/>
+      <rect x="86" y="308" width="146" height="12" rx="6" fill="#3ddc84"/>
+      <text x="300" y="320" font-size="16" fill="#fff" text-anchor="end" class="num">81%</text>
+
+      <line x1="24" y1="346" x2="336" y2="346" stroke="#26262b" stroke-width="2"/>
+
+      <circle cx="180" cy="470" r="100" fill="none" stroke="#26262b" stroke-width="18"/>
+      <circle cx="180" cy="470" r="100" fill="none" stroke="#ffb020" stroke-width="18" pathLength="100" stroke-dasharray="34 100" transform="rotate(-90 180 470)"/>
+      <text x="180" y="428" font-size="18" fill="#9aa0a6" text-anchor="middle">Codex</text>
+      <text x="172" y="498" font-size="76" fill="#fff" text-anchor="middle" class="num">34</text>
+      <text x="228" y="498" font-size="24" fill="#9aa0a6" text-anchor="middle" class="num">%</text>
+      <text x="180" y="530" font-size="15" fill="#ffb020" text-anchor="middle">あと 47分</text>
+      <text x="60" y="606" font-size="15" fill="#9aa0a6">週</text>
+      <rect x="86" y="594" width="180" height="12" rx="6" fill="#26262b"/>
+      <rect x="86" y="594" width="104" height="12" rx="6" fill="#3ddc84"/>
+      <text x="300" y="606" font-size="16" fill="#fff" text-anchor="end" class="num">58%</text>
+    </svg>
+    <ul>
+      <li>大きい数字：5時間枠の残り（%）</li>
+      <li>「あと 2時間14分」：5時間枠がリセットされるまで</li>
+      <li>右上：現在の時刻</li>
+    </ul>
+  </section>
+
+  <section class="card">
+    <h2><span>2</span>帯を四本</h2>
+    <p>5時間枠と週枠を同じ形で並べる。週枠のリセット日まで出せる。数字は案1より小さい。</p>
+    <svg class="panel" viewBox="0 0 360 640">
+      <rect width="360" height="640" fill="#000"/>
+      <text x="24" y="44" font-size="17" fill="#9aa0a6">AI 残量</text>
+      <text x="336" y="44" font-size="17" fill="#9aa0a6" text-anchor="end" class="num">22:14</text>
+
+      <text x="24" y="100" font-size="24" fill="#fff">Claude</text>
+      <text x="24" y="158" font-size="16" fill="#9aa0a6">5時間枠</text>
+      <text x="336" y="160" font-size="56" fill="#fff" text-anchor="end" class="num">62%</text>
+      <rect x="24" y="176" width="312" height="18" rx="9" fill="#26262b"/>
+      <rect x="24" y="176" width="193" height="18" rx="9" fill="#3ddc84"/>
+      <text x="24" y="220" font-size="14" fill="#3ddc84">あと 2時間14分でリセット</text>
+      <text x="24" y="270" font-size="16" fill="#9aa0a6">週</text>
+      <text x="336" y="272" font-size="32" fill="#fff" text-anchor="end" class="num">81%</text>
+      <rect x="24" y="284" width="312" height="10" rx="5" fill="#26262b"/>
+      <rect x="24" y="284" width="253" height="10" rx="5" fill="#3ddc84"/>
+      <text x="24" y="318" font-size="14" fill="#9aa0a6">12/21（月）9:00 にリセット</text>
+
+      <line x1="24" y1="346" x2="336" y2="346" stroke="#26262b" stroke-width="2"/>
+
+      <text x="24" y="390" font-size="24" fill="#fff">Codex</text>
+      <text x="24" y="448" font-size="16" fill="#9aa0a6">5時間枠</text>
+      <text x="336" y="450" font-size="56" fill="#fff" text-anchor="end" class="num">34%</text>
+      <rect x="24" y="466" width="312" height="18" rx="9" fill="#26262b"/>
+      <rect x="24" y="466" width="106" height="18" rx="9" fill="#ffb020"/>
+      <text x="24" y="510" font-size="14" fill="#ffb020">あと 47分でリセット</text>
+      <text x="24" y="560" font-size="16" fill="#9aa0a6">週</text>
+      <text x="336" y="562" font-size="32" fill="#fff" text-anchor="end" class="num">58%</text>
+      <rect x="24" y="574" width="312" height="10" rx="5" fill="#26262b"/>
+      <rect x="24" y="574" width="181" height="10" rx="5" fill="#3ddc84"/>
+      <text x="24" y="608" font-size="14" fill="#9aa0a6">12/23（水）14:00 にリセット</text>
+    </svg>
+    <ul>
+      <li>太い帯：5時間枠の残り</li>
+      <li>細い帯：週枠の残り</li>
+      <li>帯の下：リセットまでの時間、またはリセットの日時</li>
+    </ul>
+  </section>
+</div>
+
+<p class="note">パネルの解像度と正確な寸法は、PC につないだ後に読み取って合わせます。ブラウザの表示倍率が100%のとき、おおよそ実物の大きさです。</p>
+</main>
+</body>
+</html>

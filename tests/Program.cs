@@ -70,6 +70,18 @@ internal static class Program
             [new("セッション", "", now.AddHours(3), 24, WindowKind.Session), new("週間", "", now.AddDays(4), 45, WindowKind.Weekly),
              new("週間 (Sonnet)", "", now.AddDays(4), 12, WindowKind.ModelWeekly), new("週間 (Opus)", "", now.AddDays(4), 67, WindowKind.ModelWeekly)],
             now, "Max", "過去30日: 4.5M トークン");
+
+        // 残量計（丸型LCD）へ送る1行
+        Check(GaugeLine.Build([codex, claude], now) == "U,24,180,45,-1,-1,32", "gauge line: used percent, reset minutes, missing window is -1");
+        Check(GaugeLine.Build([], now) == "U,-1,-1,-1,-1,-1,-1", "gauge line: no providers is all unknown");
+        Check(GaugeLine.Build([ProviderSnapshot.Error("claude", "Claude", new Exception("x"))], now) == "U,-1,-1,-1,-1,-1,-1", "gauge line: failed fetch is unknown, not zero");
+        ProviderSnapshot codexPastReset = new("codex", "Codex", ProviderStatus.Warning, "", "",
+            [new("セッション", "", now.AddMinutes(-10), 80, WindowKind.Session), new("週間", "", now.AddDays(2), 99.5, WindowKind.Weekly)], now);
+        Check(GaugeLine.Build([codexPastReset], now) == "U,-1,-1,-1,0,-1,100", "gauge line: window past its reset counts as unused; used rounds like the app");
+        ProviderSnapshot claudeSoon = new("claude", "Claude", ProviderStatus.Available, "", "",
+            [new("セッション", "", now.AddSeconds(90), 150, WindowKind.Session)], now);
+        Check(GaugeLine.Build([claudeSoon], now) == "U,100,2,-1,-1,-1,-1", "gauge line: over 100% used clamps to 100; reset minutes round up");
+
         if (args.Contains("--live"))
         {
             codex = new CodexUsageProvider().FetchAsync(default).GetAwaiter().GetResult();

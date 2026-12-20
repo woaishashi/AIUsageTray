@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>完成図 AI残量計（丸型LCD＋センサー）</title>
+<style>
+  :root { --ink:#1d1d1f; --sub:#5f6368; --line:#d9d6cf; --paper:#f4f2ed; --card:#ffffff; }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:32px 24px 56px; background:var(--paper); color:var(--ink);
+         font-family:"Yu Gothic UI","Hiragino Sans","Meiryo",sans-serif; line-height:1.7; }
+  main { max-width:1240px; margin:0 auto; }
+  h1 { font-size:24px; margin:0 0 4px; }
+  h2 { font-size:18px; margin:40px 0 12px; }
+  p.lead { margin:0 0 8px; color:var(--sub); font-size:14px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; overflow-x:auto; }
+  .card svg { display:block; width:100%; min-width:960px; height:auto; }
+  .parts { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:16px; }
+  .parts figure { margin:0; background:var(--card); border:1px solid var(--line); border-radius:12px; overflow:hidden; }
+  .parts img { display:block; width:100%; aspect-ratio:4/3; object-fit:cover; }
+  .parts figcaption { padding:10px 14px 12px; font-size:13px; color:var(--sub); }
+  .parts figcaption b { display:block; font-size:16px; color:var(--ink); }
+  table { border-collapse:collapse; width:100%; background:var(--card); border:1px solid var(--line); font-size:14px; }
+  th, td { border-bottom:1px solid var(--line); padding:9px 12px; text-align:left; vertical-align:top; }
+  th { background:#ebe8e1; white-space:nowrap; }
+  .no { display:inline-block; width:26px; height:26px; line-height:26px; border-radius:50%; color:#fff; font-weight:700; text-align:center; }
+  .cols { display:flex; flex-wrap:wrap; gap:20px; align-items:flex-start; }
+  .cols > div { flex:1 1 420px; min-width:0; }
+  .warn { background:#fff4e5; border:1px solid #f0c48a; border-radius:10px; padding:10px 14px; font-size:14px; margin-top:14px; }
+  ol { margin:0; padding-left:1.4em; font-size:14px; }
+  ol li { margin-bottom:6px; }
+  svg text { font-family:"Yu Gothic UI","Hiragino Sans","Meiryo",sans-serif; }
+  .old { fill:none; stroke-width:3; stroke-linejoin:round; opacity:.5; }
+  .new { fill:none; stroke-width:5.5; stroke-linejoin:round; stroke-linecap:round; }
+  .halo { fill:none; stroke:#fff; stroke-width:10; stroke-linejoin:round; stroke-linecap:round; }
+  .pin { font-size:10px; fill:#cfe3e0; }
+  .pinOld { font-size:13px; font-weight:700; fill:#fff; }
+  .pinNew { font-size:16px; font-weight:700; fill:#ffe082; }
+  .badge { font-size:15px; font-weight:700; fill:#fff; text-anchor:middle; }
+</style>
+</head>
+<body>
+<main>
+<h1>完成図　AI残量計（丸型LCD＋超音波センサー）</h1>
+<p class="lead">うすい線の7本は、もうつないである線です。そのままにします。太い線の5本（①〜⑤）を、これからつなぎます。</p>
+<p class="lead">作業の前に、UNO の USB を抜いてください。</p>
+
+<h2>完成図</h2>
+<div class="card">
+<svg viewBox="0 0 1230 790" role="img" aria-label="丸型LCD、超音波センサー、ブレッドボード、Arduino UNOの完成図">
+  <!-- 凡例 -->
+  <line x1="1010" y1="52" x2="1050" y2="52" stroke="#1e88e5" stroke-width="3" opacity=".5"/>
+  <text x="1058" y="57" font-size="13" fill="#5f6368">もうつないである線</text>
+  <line x1="1010" y1="80" x2="1050" y2="80" stroke="#e53935" stroke-width="5.5" stroke-linecap="round"/>
+  <text x="1058" y="85" font-size="13" font-weight="700" fill="#1d1d1f">これからつなぐ線</text>
+
+  <!-- ===== 丸型LCD ===== -->
+  <circle cx="100" cy="200" r="78" fill="#1f4e8c"/>
+  <text x="88" y="194" font-size="16" font-weight="700" fill="#fff" text-anchor="middle">丸型LCD</text>
+  <text x="88" y="216" font-size="12" fill="#cfe0f5" text-anchor="middle">（裏面）</text>
+  <rect x="172" y="78" width="72" height="246" rx="6" fill="#f7f5ee" stroke="#8d8a82" stroke-width="2"/>
+  <g font-size="14" font-weight="700" fill="#1d1d1f">
+    <text x="182" y="101">BL</text><text x="182" y="131">RST</text><text x="182" y="161">DC</text><text x="182" y="191">CS</text>
+    <text x="182" y="221">CLK</text><text x="182" y="251">DIN</text><text x="182" y="281">GND</text><text x="182" y="311" fill="#d81b60">VCC</text>
+  </g>
+
+  <!-- ===== 超音波センサー ===== -->
+  <text x="220" y="386" font-size="14" font-weight="700" fill="#1d1d1f" text-anchor="middle">超音波センサー</text>
+  <rect x="70" y="396" width="300" height="100" rx="6" fill="#1565c0"/>
+  <circle cx="140" cy="440" r="36" fill="#d9dde2" stroke="#9aa0a6" stroke-width="3"/><circle cx="140" cy="440" r="22" fill="#b7bcc3"/>
+  <circle cx="300" cy="440" r="36" fill="#d9dde2" stroke="#9aa0a6" stroke-width="3"/><circle cx="300" cy="440" r="22" fill="#b7bcc3"/>
+  <g font-size="11" font-weight="700" fill="#fff" text-anchor="middle">
+    <text x="175" y="490">Vcc</text><text x="205" y="490">Trig</text><text x="235" y="490">Echo</text><text x="265" y="490">Gnd</text>
+  </g>
+  <g stroke="#c9a227" stroke-width="5" stroke-linecap="round">
+    <line x1="175" y1="496" x2="175" y2="546"/><line x1="205" y1="496" x2="205" y2="546"/>
+    <line x1="235" y1="496" x2="235" y2="546"/><line x1="265" y1="496" x2="265" y2="546"/>
+  </g>
+
+  <!-- ===== ブレッドボード ===== -->
+  <rect x="100" y="530" width="240" height="134" rx="6" fill="#fbfaf6" stroke="#8d8a82" stroke-width="2"/>
+  <text x="424" y="596" font-size="14" font-weight="700" fill="#1d1d1f">ブレッドボード</text>
+  <g fill="#dedbd2">
+    <rect x="110" y="541" width="10" height="10"/><rect x="110" y="566" width="10" height="10"/><rect x="110" y="591" width="10" height="10"/><rect x="110" y="616" width="10" height="10"/><rect x="110" y="641" width="10" height="10"/>
+    <rect x="140" y="541" width="10" height="10"/><rect x="140" y="566" width="10" height="10"/><rect x="140" y="591" width="10" height="10"/><rect x="140" y="616" width="10" height="10"/><rect x="140" y="641" width="10" height="10"/>
+    <rect x="290" y="541" width="10" height="10"/><rect x="290" y="566" width="10" height="10"/><rect x="290" y="591" width="10" height="10"/><rect x="290" y="616" width="10" height="10"/><rect x="290" y="641" width="10" height="10"/>
+    <rect x="320" y="541" width="10" height="10"/><rect x="320" y="566" width="10" height="10"/><rect x="320" y="591" width="10" height="10"/><rect x="320" y="616" width="10" height="10"/><rect x="320" y="641" width="10" height="10"/>
+  </g>
+  <g fill="#8d8a82">
+    <rect x="170" y="541" width="10" height="10"/><rect x="170" y="566" width="10" height="10"/><rect x="170" y="591" width="10" height="10"/><rect x="170" y="616" width="10" height="10"/><rect x="170" y="641" width="10" height="10"/>
+    <rect x="200" y="541" width="10" height="10"/><rect x="200" y="566" width="10" height="10"/><rect x="200" y="591" width="10" height="10"/><rect x="200" y="616" width="10" height="10"/><rect x="200" y="641" width="10" height="10"/>
+    <rect x="230" y="541" width="10" height="10"/><rect x="230" y="566" width="10" height="10"/><rect x="230" y="591" width="10" height="10"/><rect x="230" y="616" width="10" height="10"/><rect x="230" y="641" width="10" height="10"/>
+    <rect x="260" y="541" width="10" height="10"/><rect x="260" y="566" width="10" height="10"/><rect x="260" y="591" width="10" height="10"/><rect x="260" y="616" width="10" height="10"/><rect x="260" y="641" width="10" height="10"/>
+  </g>
+
+  <!-- ===== Arduino UNO ===== -->
+  <rect x="630" y="260" width="530" height="350" rx="12" fill="#0f7f86" stroke="#0a5d62" stroke-width="3"/>
+  <rect x="602" y="312" width="92" height="74" rx="4" fill="#c9cdd2" stroke="#8c9198" stroke-width="2"/>
+  <text x="648" y="354" font-size="14" font-weight="700" fill="#3c4043" text-anchor="middle">USB</text>
+  <rect x="610" y="496" width="84" height="66" rx="4" fill="#26262b"/>
+  <text x="652" y="534" font-size="12" fill="#cfd3d8" text-anchor="middle">電源</text>
+  <rect x="880" y="480" width="230" height="38" rx="3" fill="#1e1e22"/>
+  <text x="900" y="420" font-size="26" font-weight="700" fill="#e6f4f3" letter-spacing="2">ARDUINO UNO</text>
+  <text x="740" y="350" font-size="12" fill="#bfe1de">上の列</text>
+  <text x="796" y="540" font-size="12" fill="#bfe1de" text-anchor="end">下の列</text>
+
+  <rect x="738" y="271" width="222" height="22" fill="#18181b"/>
+  <rect x="968" y="271" width="178" height="22" fill="#18181b"/>
+  <rect x="804" y="577" width="178" height="22" fill="#18181b"/>
+  <rect x="990" y="577" width="134" height="22" fill="#18181b"/>
+  <g fill="#6b6b70">
+    <rect x="744" y="276" width="12" height="12"/><rect x="766" y="276" width="12" height="12"/><rect x="788" y="276" width="12" height="12"/>
+    <rect x="810" y="276" width="12" height="12"/><rect x="832" y="276" width="12" height="12"/><rect x="854" y="276" width="12" height="12"/>
+    <rect x="876" y="276" width="12" height="12"/><rect x="898" y="276" width="12" height="12"/><rect x="920" y="276" width="12" height="12"/>
+    <rect x="942" y="276" width="12" height="12"/>
+    <rect x="974" y="276" width="12" height="12"/><rect x="996" y="276" width="12" height="12"/><rect x="1018" y="276" width="12" height="12"/>
+    <rect x="1040" y="276" width="12" height="12"/><rect x="1062" y="276" width="12" height="12"/><rect x="1084" y="276" width="12" height="12"/>
+    <rect x="1106" y="276" width="12" height="12"/><rect x="1128" y="276" width="12" height="12"/>
+    <rect x="810" y="582" width="12" height="12"/><rect x="832" y="582" width="12" height="12"/><rect x="854" y="582" width="12" height="12"/>
+    <rect x="876" y="582" width="12" height="12"/><rect x="898" y="582" width="12" height="12"/><rect x="920" y="582" width="12" height="12"/>
+    <rect x="942" y="582" width="12" height="12"/><rect x="964" y="582" width="12" height="12"/>
+    <rect x="996" y="582" width="12" height="12"/><rect x="1018" y="582" width="12" height="12"/><rect x="1040" y="582" width="12" height="12"/>
+    <rect x="1062" y="582" width="12" height="12"/><rect x="1084" y="582" width="12" height="12"/><rect x="1106" y="582" width="12" height="12"/>
+  </g>
+
+  <!-- 上の列の印字 -->
+  <g class="pin" text-anchor="end">
+    <text transform="translate(754 300) rotate(-90)">SCL</text><text transform="translate(776 300) rotate(-90)">SDA</text>
+    <text transform="translate(798 300) rotate(-90)">AREF</text><text transform="translate(864 300) rotate(-90)">12</text>
+    <text transform="translate(1006 300) rotate(-90)">6</text><text transform="translate(1028 300) rotate(-90)">5</text>
+    <text transform="translate(1050 300) rotate(-90)">4</text><text transform="translate(1116 300) rotate(-90)">1</text>
+    <text transform="translate(1138 300) rotate(-90)">0</text>
+  </g>
+  <g class="pinOld" text-anchor="end">
+    <text transform="translate(821 302) rotate(-90)">GND</text><text transform="translate(843 302) rotate(-90)">13</text>
+    <text transform="translate(887 302) rotate(-90)">11</text><text transform="translate(909 302) rotate(-90)">10</text>
+    <text transform="translate(931 302) rotate(-90)">9</text><text transform="translate(953 302) rotate(-90)">8</text>
+    <text transform="translate(985 302) rotate(-90)">7</text>
+  </g>
+  <g class="pinNew" text-anchor="end">
+    <text transform="translate(1074 302) rotate(-90)">3</text><text transform="translate(1096 302) rotate(-90)">2</text>
+  </g>
+  <!-- 下の列の印字 -->
+  <g class="pin" text-anchor="start">
+    <text transform="translate(842 570) rotate(-90)">IOREF</text><text transform="translate(864 570) rotate(-90)">RESET</text>
+    <text transform="translate(886 570) rotate(-90)">3.3V</text><text transform="translate(952 570) rotate(-90)">GND</text>
+    <text transform="translate(974 570) rotate(-90)">Vin</text>
+    <text transform="translate(1006 570) rotate(-90)">A0</text><text transform="translate(1028 570) rotate(-90)">A1</text>
+    <text transform="translate(1050 570) rotate(-90)">A2</text><text transform="translate(1072 570) rotate(-90)">A3</text>
+    <text transform="translate(1094 570) rotate(-90)">A4</text><text transform="translate(1116 570) rotate(-90)">A5</text>
+  </g>
+  <g class="pinNew" text-anchor="start">
+    <text transform="translate(910 568) rotate(-90)">5V</text><text transform="translate(932 568) rotate(-90)">GND</text>
+  </g>
+
+  <!-- ===== もうつないである7本 ===== -->
+  <path class="old" stroke="#00a5b5" d="M244 96 H280 V30 H926 V282"/>
+  <path class="old" stroke="#795548" d="M244 126 H300 V46 H948 V282"/>
+  <path class="old" stroke="#8e24aa" d="M244 156 H320 V62 H980 V282"/>
+  <path class="old" stroke="#f57c00" d="M244 186 H340 V78 H904 V282"/>
+  <path class="old" stroke="#2e9e4f" d="M244 216 H360 V94 H838 V282"/>
+  <path class="old" stroke="#1e88e5" d="M244 246 H380 V110 H882 V282"/>
+  <path class="old" stroke="#222222" d="M244 276 H400 V126 H816 V282"/>
+  <text x="600" y="150" font-size="13" fill="#5f6368" text-anchor="middle">LCD の7本（BL・RST・DC・CS・CLK・DIN・GND）はそのまま</text>
+
+  <!-- ===== これからつなぐ5本 ===== -->
+  <path class="halo" d="M244 306 H410 V571 H175"/><path class="new" stroke="#d81b60" d="M244 306 H410 V571 H175"/>
+  <path class="halo" d="M175 621 H380 V660 H904 V588"/><path class="new" stroke="#e53935" d="M175 621 H380 V660 H904 V588"/>
+  <path class="halo" d="M265 646 V690 H926 V588"/><path class="new" stroke="#222222" d="M265 646 V690 H926 V588"/>
+  <path class="halo" d="M235 646 V722 H1180 V232 H1090 V282"/><path class="new" stroke="#1e88e5" d="M235 646 V722 H1180 V232 H1090 V282"/>
+  <path class="halo" d="M205 646 V740 H1196 V212 H1068 V282"/><path class="new" stroke="#2e9e4f" d="M205 646 V740 H1196 V212 H1068 V282"/>
+
+  <g stroke="#fff" stroke-width="2">
+    <circle cx="244" cy="306" r="6" fill="#d81b60"/><circle cx="175" cy="571" r="6" fill="#d81b60"/>
+    <circle cx="175" cy="621" r="6" fill="#e53935"/><circle cx="904" cy="588" r="6" fill="#e53935"/>
+    <circle cx="265" cy="646" r="6" fill="#222222"/><circle cx="926" cy="588" r="6" fill="#222222"/>
+    <circle cx="235" cy="646" r="6" fill="#1e88e5"/><circle cx="1090" cy="282" r="6" fill="#1e88e5"/>
+    <circle cx="205" cy="646" r="6" fill="#2e9e4f"/><circle cx="1068" cy="282" r="6" fill="#2e9e4f"/>
+  </g>
+
+  <!-- 番号 -->
+  <circle cx="410" cy="440" r="14" fill="#d81b60" stroke="#fff" stroke-width="2"/><text class="badge" x="410" y="445">1</text>
+  <circle cx="640" cy="660" r="14" fill="#e53935" stroke="#fff" stroke-width="2"/><text class="badge" x="640" y="665">2</text>
+  <circle cx="540" cy="690" r="14" fill="#222222" stroke="#fff" stroke-width="2"/><text class="badge" x="540" y="695">3</text>
+  <circle cx="760" cy="722" r="14" fill="#1e88e5" stroke="#fff" stroke-width="2"/><text class="badge" x="760" y="727">4</text>
+  <circle cx="900" cy="740" r="14" fill="#2e9e4f" stroke="#fff" stroke-width="2"/><text class="badge" x="900" y="745">5</text>
+</svg>
+</div>
+
+<h2>つなぐ場所（①〜⑤の順に）</h2>
+<table>
+  <tr><th>番号</th><th>どこから</th><th>どこへ</th><th>補足</th></tr>
+  <tr><td><span class="no" style="background:#d81b60">1</span></td><td>LCD の <b>VCC</b> の線（いま UNO の 5V に挿さっている）</td><td>ブレッドボードの、センサーの <b>Vcc</b> の足と同じ列</td><td>UNO の 5V から抜いて挿し替える。新しい線は使わない</td></tr>
+  <tr><td><span class="no" style="background:#e53935">2</span></td><td>ブレッドボードの <b>Vcc</b> の列</td><td>UNO の <b>5V</b>（下の列）</td><td>虹色の線を1本使う</td></tr>
+  <tr><td><span class="no" style="background:#222222">3</span></td><td>ブレッドボードの <b>Gnd</b> の列</td><td>UNO の <b>GND</b>（下の列、5V の右隣）</td><td>虹色の線を1本使う</td></tr>
+  <tr><td><span class="no" style="background:#1e88e5">4</span></td><td>ブレッドボードの <b>Echo</b> の列</td><td>UNO の <b>2</b>（上の列）</td><td>虹色の線を1本使う</td></tr>
+  <tr><td><span class="no" style="background:#2e9e4f">5</span></td><td>ブレッドボードの <b>Trig</b> の列</td><td>UNO の <b>3</b>（上の列）</td><td>虹色の線を1本使う</td></tr>
+</table>
+<div class="warn">ひとつ前の図では Trig を 2、Echo を 3 と書きましたが、線が交差しないように入れ替えました。この表（Echo → 2、Trig → 3）が正しい配線です。</div>
+
+<h2>ブレッドボードの使い方</h2>
+<div class="cols">
+  <div class="card">
+  <svg viewBox="0 0 560 300" style="min-width:0" role="img" aria-label="ブレッドボードは縦の5つの穴が中でつながっている">
+    <rect x="40" y="70" width="300" height="170" rx="8" fill="#fbfaf6" stroke="#8d8a82" stroke-width="2"/>
+    <g fill="#dedbd2">
+      <rect x="62" y="92" width="14" height="14"/><rect x="62" y="122" width="14" height="14"/><rect x="62" y="152" width="14" height="14"/><rect x="62" y="182" width="14" height="14"/><rect x="62" y="212" width="14" height="14"/>
+      <rect x="102" y="92" width="14" height="14"/><rect x="102" y="122" width="14" height="14"/><rect x="102" y="152" width="14" height="14"/><rect x="102" y="182" width="14" height="14"/><rect x="102" y="212" width="14" height="14"/>
+      <rect x="182" y="92" width="14" height="14"/><rect x="182" y="122" width="14" height="14"/><rect x="182" y="152" width="14" height="14"/><rect x="182" y="182" width="14" height="14"/><rect x="182" y="212" width="14" height="14"/>
+      <rect x="222" y="92" width="14" height="14"/><rect x="222" y="122" width="14" height="14"/><rect x="222" y="152" width="14" height="14"/><rect x="222" y="182" width="14" height="14"/><rect x="222" y="212" width="14" height="14"/>
+      <rect x="262" y="92" width="14" height="14"/><rect x="262" y="122" width="14" height="14"/><rect x="262" y="152" width="14" height="14"/><rect x="262" y="182" width="14" height="14"/><rect x="262" y="212" width="14" height="14"/>
+      <rect x="302" y="92" width="14" height="14"/><rect x="302" y="122" width="14" height="14"/><rect x="302" y="152" width="14" height="14"/><rect x="302" y="182" width="14" height="14"/><rect x="302" y="212" width="14" height="14"/>
+    </g>
+    <rect x="134" y="84" width="30" height="150" rx="6" fill="#ffe9b0" stroke="#e0a100" stroke-width="2"/>
+    <g fill="#8d8a82">
+      <rect x="142" y="92" width="14" height="14"/><rect x="142" y="122" width="14" height="14"/><rect x="142" y="152" width="14" height="14"/><rect x="142" y="182" width="14" height="14"/><rect x="142" y="212" width="14" height="14"/>
+    </g>
+    <line x1="149" y1="30" x2="149" y2="99" stroke="#c9a227" stroke-width="6" stroke-linecap="round"/>
+    <text x="149" y="22" font-size="13" fill="#1d1d1f" text-anchor="middle">センサーの足</text>
+    <path d="M149 159 H400" fill="none" stroke="#e53935" stroke-width="5.5" stroke-linecap="round"/>
+    <circle cx="149" cy="159" r="6" fill="#e53935" stroke="#fff" stroke-width="2"/>
+    <text x="410" y="164" font-size="13" fill="#1d1d1f">線（UNO へ）</text>
+    <text x="356" y="108" font-size="13" font-weight="700" fill="#b07a00">縦に並んだ5つの穴は</text>
+    <text x="356" y="128" font-size="13" font-weight="700" fill="#b07a00">中でつながっている</text>
+    <line x1="350" y1="104" x2="168" y2="104" stroke="#e0a100" stroke-width="1.5"/>
+    <text x="40" y="272" font-size="13" fill="#1d1d1f">足と同じ列の、空いている穴に線を挿すと、足と線がつながる。</text>
+  </svg>
+  </div>
+  <div>
+    <ol>
+      <li>ブレッドボードは、穴に挿すだけで部品と線をつなげる板です。はんだは要りません。</li>
+      <li>センサーの4本の足を、ブレッドボードの穴に挿します。4本が<b>別々の列</b>に入る向きにします。</li>
+      <li>真ん中の溝はまたがず、溝の片側だけを使います。</li>
+      <li>虹色の線の片方のピンを、足と同じ列の空いている穴に挿します。</li>
+      <li>線のもう片方のピンを、UNO の穴に挿します。これでセンサーの足と UNO がつながります。</li>
+    </ol>
+    <div class="warn">4本の足が同じ列に入ると、足どうしがつながって動きません。挿したあと、足が1列に1本ずつになっているか見てください。</div>
+  </div>
+</div>
+
+<h2>部品の見分け方（撮ってもらった写真から）</h2>
+<div class="parts">
+  <figure><img src="img/uno.jpg" alt="Arduino UNO"><figcaption><b>Arduino UNO</b>緑の大きい基板。全体を動かす本体。上と下に黒い穴の列がある。</figcaption></figure>
+  <figure><img src="img/lcd.jpg" alt="丸型LCDの裏面"><figcaption><b>丸型LCD</b>丸い青い基板。裏に白いコネクタと、ピンの名前の印字がある。</figcaption></figure>
+  <figure><img src="img/lcd-cable.jpg" alt="LCDのケーブル"><figcaption><b>LCD のケーブル</b>片方が白いコネクタ、もう片方が黒い筒8本。もう LCD と UNO につないである。</figcaption></figure>
+  <figure><img src="img/sensor.jpg" alt="超音波センサー"><figcaption><b>超音波センサー</b>銀色の筒が2つ付いた青い基板。足は4本（Vcc・Trig・Echo・Gnd）。</figcaption></figure>
+  <figure><img src="img/breadboard.jpg" alt="ブレッドボード"><figcaption><b>ブレッドボード</b>穴がたくさん開いた白い板。真ん中に溝がある。</figcaption></figure>
+  <figure><img src="img/jumper.jpg" alt="虹色のジャンパー線"><figcaption><b>虹色の線</b>先が金属のピンになっている線。1本ずつ裂いて使う。ブレッドボードと UNO をつなぐ。</figcaption></figure>
+</div>
+</main>
+</body>
+</html>

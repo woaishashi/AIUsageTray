@@ -2,7 +2,7 @@
 
 Unofficial Windows notification-area MVP inspired by [steipete/CodexBar](https://github.com/steipete/CodexBar).
 
-The upstream app is a macOS menu bar app. AIUsageTray is a separate .NET WinForms tray app with no third-party dependencies.
+The upstream app is a macOS menu bar app. AIUsageTray is a separate .NET WinForms tray app with no third-party dependencies (the only NuGet package is Microsoft's `System.IO.Ports`).
 
 ## Run
 
@@ -47,6 +47,13 @@ The app reads provider settings from config but does not print, log, or write se
 - Codex usage is a local log snapshot, not a live account fetch. The record time is shown; records older than 15 minutes or past reset are marked for attention. No credentials are read for Codex.
 - Claude continues to use the existing OAuth usage client. If its login has expired, sign in through Claude Code and refresh this app.
 - The glass appearance uses layered gradients and translucent cards; it does not blur the desktop behind the window.
+
+## Desk gauge (Arduino UNO + round LCD)
+
+- When an Arduino UNO running `device/firmware` is plugged in over USB, AIUsageTray sends the used percent of the five-hour and weekly quota (the same figure the app shows) for Claude and Codex to it after every refresh and every 30 seconds. Nothing happens when no Arduino is connected.
+- The port is found by the Arduino USB ID. Set `AIUSAGETRAY_GAUGE_PORT` (for example `COM8`) to choose one explicitly, such as for a clone board.
+- Wiring is in `device/完成図.html`. Build and upload the firmware with PlatformIO: `pio run -d device/firmware -t upload`. Exit AIUsageTray first, because it keeps the port open.
+- A Codex window whose reset time has passed is sent as 0% used, since the local log has no newer record.
 
 ## Verification
 

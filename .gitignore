@@ -4,6 +4,7 @@ obj/
 *.suo
 .vs/
 .tmp/
+.pio/
 
 # Local CodexBar configs can contain API keys and cookies.
 .codexbar/
