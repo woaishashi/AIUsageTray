@@ -117,12 +117,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
             return resolved.Config?.GetProvider(id)?.Enabled ?? defaultValue;
         }
 
+        // Codex は 2026-12-21 に外した。ChatGPT と枠が統合され、ローカルの記録では正しい値が取れないため。
         var providers = new List<IUsageProvider>();
-        if (IsEnabled("codex", true))
-        {
-            providers.Add(new CodexUsageProvider());
-        }
-
         if (IsEnabled("claude", true))
         {
             providers.Add(new ClaudeUsageProvider(httpClient));
@@ -135,7 +131,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         if (providers.Count == 0)
         {
-            providers.Add(new CodexUsageProvider());
+            providers.Add(new ClaudeUsageProvider(httpClient));
         }
 
         return providers;

@@ -16,45 +16,31 @@ internal sealed class PopoverView : Control
     private readonly List<(Rectangle Bounds, string Text)> _tips = new();
     public bool Compact { get; private set; } = true;
     public event Action? LayoutChanged;
-    public int PreferredLogicalWidth => Compact ? 9 + CompactNameWidth + 8 + CompactColumnStep * CompactColumns().Count - (CompactColumnStep - CompactColumnWidth) + 9 : 820;
+    public int PreferredLogicalWidth => Compact ? 9 + CompactNameWidth + 8 + CompactColumnStep * CompactColumns().Count - (CompactColumnStep - CompactColumnWidth) + 9 : DetailWidth;
 
     // 縮小表示の寸法（論理ピクセル）。列は「5時間・週間・モデル別の週間枠」。
     private const int CompactNameWidth = 54, CompactColumnWidth = 78, CompactColumnStep = 88, CompactRowHeight = 27, CompactRowsTop = 24;
 
-    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
-    public bool ShowCodex
-    {
-        get => _showCodex;
-        set
-        {
-            if (_showCodex == value) return;
-            _showCodex = value;
-            ViewPrefs.SaveShowCodex(value);
-            LayoutChanged?.Invoke();
-            Invalidate();
-        }
-    }
-    private bool _showCodex = ViewPrefs.LoadShowCodex();
+    // 詳細表示の幅。Claude のカード 1 枚分（2026-12-21 に Codex を外し、820 から縮めた）。
+    private const int DetailWidth = 420;
+    private static readonly Color ClaudeAccent = Color.FromArgb(236, 177, 143);
 
     public PopoverView(Action refresh, Action settings, Action exit)
     {
         _refresh = refresh; _settings = settings; _exit = exit;
         DoubleBuffered = true;
         SetStyle(ControlStyles.ResizeRedraw, true);
-        var codexItem = new ToolStripMenuItem("Codex も表示") { CheckOnClick = true };
-        codexItem.CheckedChanged += (_, _) => ShowCodex = codexItem.Checked;
         var layoutItem = new ToolStripMenuItem("", null, (_, _) => ToggleLayout());
         ContextMenuStrip = new ContextMenuStrip();
         ContextMenuStrip.Items.AddRange(new ToolStripItem[]
         {
-            codexItem, layoutItem, new ToolStripSeparator(),
+            layoutItem, new ToolStripSeparator(),
             new ToolStripMenuItem(UiText.Refresh, null, (_, _) => _refresh()),
             new ToolStripMenuItem(UiText.OpenConfigFolder, null, (_, _) => _settings()),
             new ToolStripMenuItem(UiText.Exit, null, (_, _) => _exit()),
         });
         ContextMenuStrip.Opening += (_, _) =>
         {
-            codexItem.Checked = ShowCodex;
             layoutItem.Text = Compact ? "詳細表示" : "縮小表示";
         };
     }
@@ -64,9 +50,11 @@ internal sealed class PopoverView : Control
         _snapshots = snapshots; _message = message; Invalidate();
     }
 
-    public int PreferredLogicalHeight => Compact ? CompactRowsTop + CompactRowHeight * CompactProviders().Count + 4 : Math.Clamp(157 + _snapshots
-        .Where(s => s.ProviderId is "codex" or "claude")
-        .Select(CardHeight).DefaultIfEmpty(420).Max(), 580, 760);
+    public int PreferredLogicalHeight => Compact ? CompactRowsTop + CompactRowHeight + 4 : Math.Clamp(157 + CardHeight(ClaudeSnapshot()), 580, 760);
+
+    // Codex は 2026-12-21 に外した。データが届いても表示しない。
+    private ProviderSnapshot ClaudeSnapshot() => _snapshots.FirstOrDefault(s => s.ProviderId == "claude")
+        ?? new ProviderSnapshot("claude", "Claude", ProviderStatus.Pending, UiText.Checking, "", Array.Empty<UsageWindow>(), DateTimeOffset.Now);
 
     protected override void Dispose(bool disposing)
     {
@@ -100,21 +88,17 @@ internal sealed class PopoverView : Control
 
         TextAt(g, "AIUsageTray", 22, 16, 240, 30, 15, true);
         Button(g, new Rectangle(210, 23, 78, 30), "縮小表示", ToggleLayout);
-        Button(g, new Rectangle(w - 226, 24, 104, 34), "↻  更新", _refresh, Color.FromArgb(52, 120, 155));
-        Button(g, new Rectangle(w - 110, 24, 36, 34), "−", () => { if (FindForm() is { } f) f.WindowState = FormWindowState.Minimized; });
-        Button(g, new Rectangle(w - 64, 24, 36, 34), "×", () => FindForm()?.Hide());
+        Button(g, new Rectangle(w - 122, 24, 40, 34), "↻", _refresh, Color.FromArgb(52, 120, 155));
+        Button(g, new Rectangle(w - 74, 24, 30, 34), "−", () => { if (FindForm() is { } f) f.WindowState = FormWindowState.Minimized; });
+        Button(g, new Rectangle(w - 38, 24, 30, 34), "×", () => FindForm()?.Hide());
 
         var content = new Rectangle(20, 91, w - 40, h - 157);
         var state = g.Save();
         g.SetClip(content);
-        var colWidth = (content.Width - 16) / 2;
-        var primary = new[] { "codex", "claude" }.Select(id => _snapshots.FirstOrDefault(s => s.ProviderId == id)
-            ?? new ProviderSnapshot(id, id == "codex" ? "Codex" : "Claude", ProviderStatus.Unavailable,
-                "設定で無効になっています", "", Array.Empty<UsageWindow>(), DateTimeOffset.Now)).ToArray();
+        var claude = ClaudeSnapshot();
         var top = content.Top - _scroll;
-        var cardHeight = Math.Max(CardHeight(primary[0]), CardHeight(primary[1]));
-        DrawCard(g, primary[0], new Rectangle(content.Left, top, colWidth, cardHeight), Color.FromArgb(119, 226, 206));
-        DrawCard(g, primary[1], new Rectangle(content.Left + colWidth + 16, top, colWidth, cardHeight), Color.FromArgb(236, 177, 143));
+        var cardHeight = CardHeight(claude);
+        DrawCard(g, claude, new Rectangle(content.Left, top, content.Width, cardHeight), ClaudeAccent);
         var bottom = top + cardHeight;
         foreach (var snapshot in _snapshots.Where(s => s.ProviderId is not "codex" and not "claude"))
         {
@@ -151,13 +135,7 @@ internal sealed class PopoverView : Control
         Invalidate();
     }
 
-    private List<ProviderSnapshot> CompactProviders()
-    {
-        var ids = ShowCodex ? new[] { "codex", "claude" } : new[] { "claude" };
-        return ids.Select(id => _snapshots.FirstOrDefault(s => s.ProviderId == id)
-            ?? new ProviderSnapshot(id, id == "codex" ? "Codex" : "Claude", ProviderStatus.Pending,
-                UiText.Checking, "", Array.Empty<UsageWindow>(), DateTimeOffset.Now)).ToList();
-    }
+    private List<ProviderSnapshot> CompactProviders() => [ClaudeSnapshot()];
 
     /// <summary>列の見出しと、その列に入る枠を選ぶ条件。モデル別の枠は届いた名前のまま列にする。</summary>
     private List<(string Label, Func<UsageWindow, bool> Match)> CompactColumns()
@@ -187,9 +165,9 @@ internal sealed class PopoverView : Control
         var y = CompactRowsTop;
         foreach (var s in CompactProviders())
         {
-            var accent = s.ProviderId == "codex" ? Color.FromArgb(119, 226, 206) : Color.FromArgb(236, 177, 143);
+            var accent = ClaudeAccent;
             TextAt(g, s.DisplayName, 9, y, CompactNameWidth, 19, 9.5f, true, accent);
-            _tips[^1] = (_tips[^1].Bounds, $"{s.DisplayName} {s.Plan}  ·  {s.Summary}  ·  {(s.ProviderId == "codex" ? "ログ" : "取得")} {s.RefreshedAt.LocalDateTime:M/d HH:mm}");
+            _tips[^1] = (_tips[^1].Bounds, $"{s.DisplayName} {s.Plan}  ·  {s.Summary}  ·  取得 {s.RefreshedAt.LocalDateTime:M/d HH:mm}");
             var anyMeter = false;
             for (var i = 0; i < columns.Count; i++)
             {
@@ -235,8 +213,7 @@ internal sealed class PopoverView : Control
     {
         var meters = s.Windows.Where(w => w.Kind != WindowKind.Extra).ToList();
         if (!meters.Any(w => w.Kind == WindowKind.Session))
-            meters.Insert(0, new UsageWindow("セッション · 5時間", s.Status == ProviderStatus.Pending ? "確認中" :
-                s.ProviderId == "codex" && s.Windows.Count > 0 ? "取得元に5時間枠の提供なし" : s.Summary, Kind: WindowKind.Session));
+            meters.Insert(0, new UsageWindow("セッション · 5時間", s.Status == ProviderStatus.Pending ? "確認中" : s.Summary, Kind: WindowKind.Session));
         if (!meters.Any(w => w.Kind == WindowKind.Weekly))
             meters.Insert(Math.Min(1, meters.Count), new UsageWindow("週間", "週間枠は未取得", Kind: WindowKind.Weekly));
         return meters;
@@ -274,18 +251,16 @@ internal sealed class PopoverView : Control
         }
         using (var line = new Pen(Color.FromArgb(30, Color.White))) g.DrawLine(line, x, y, x + width, y);
         y += 12;
-        var modelLabel = s.ProviderId == "codex" ? "直近のモデル" : "モデル別の週間枠";
-        var model = s.ProviderId == "codex" ? s.Model ?? "モデル記録なし"
-            : s.Windows.Any(w => w.Kind == WindowKind.ModelWeekly) ? "上のメーターに表示"
+        var modelLabel = "モデル別の週間枠";
+        var model = s.Windows.Any(w => w.Kind == WindowKind.ModelWeekly) ? "上のメーターに表示"
             : s.Status == ProviderStatus.Available ? "取得元からの提供なし" : "接続後に取得";
         TextAt(g, modelLabel, x, y, width, 20, 8, false, CodexColors.MutedText);
         TextAt(g, model, x, y + 22, width, 26, 10, true);
         TextAt(g, s.CostLine ?? "追加の使用量情報なし", x, y + 53, width, 23, 8, false, CodexColors.MutedText);
         var extra = s.Windows.FirstOrDefault(w => w.Kind == WindowKind.Extra);
         if (extra is not null) TextAt(g, extra.Summary, x, y + 76, width, 22, 8, false, CodexColors.MutedText);
-        var source = s.ProviderId == "codex" ? "ログ記録" : "取得";
-        TextAt(g, $"{source} {s.RefreshedAt.LocalDateTime:M/d HH:mm}", x, card.Bottom - 39, width - 78, 23, 8, false, CodexColors.MutedText);
-        var url = s.ProviderId switch { "codex" => "https://chatgpt.com/codex/settings/usage", "claude" => "https://claude.ai/settings/usage", _ => "https://platform.openai.com/usage" };
+        TextAt(g, $"取得 {s.RefreshedAt.LocalDateTime:M/d HH:mm}", x, card.Bottom - 39, width - 78, 23, 8, false, CodexColors.MutedText);
+        var url = s.ProviderId switch { "claude" => "https://claude.ai/settings/usage", _ => "https://platform.openai.com/usage" };
         Button(g, new Rectangle(card.Right - 98, card.Bottom - 44, 78, 28), "使用状況 ↗", () => OpenUrl(url));
     }
 

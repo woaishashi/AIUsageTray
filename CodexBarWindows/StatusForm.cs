@@ -230,7 +230,6 @@ internal static class UiText
     public const string Last30dTokensFormat = "過去30日: {0} トークン";
     public const string Ready = "準備済み";
     public const string FetchFailed = "取得に失敗";
-    public const string NoRateLimitData = "クォータ情報なし（Codex CLI を一度実行すると表示されます）";
     public const string ClaudeNoCredentials = "未接続（Claude コマンドでログインしてください）";
     public const string ClaudeReauthNeeded = "再ログインが必要です";
     public const string UsageDashboard = "使用状況ダッシュボード";

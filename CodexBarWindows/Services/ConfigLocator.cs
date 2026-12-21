@@ -102,11 +102,6 @@ internal sealed class ConfigLocator
   "version": 1,
   "providers": [
     {
-      "id": "codex",
-      "enabled": true,
-      "source": "auto"
-    },
-    {
       "id": "claude",
       "enabled": true,
       "source": "auto"
@@ -128,7 +123,7 @@ AIUsageTray config
 This folder was created by AIUsageTray.
 
 Usage notes:
-- Codex and Claude local token usage is read from local jsonl session logs.
+- Claude local token usage is read from local jsonl session logs.
 - OpenAI API usage requires OPENAI_ADMIN_KEY or providers[].apiKey for id "openai".
 - Do not commit config.json if you add API keys, cookies, or tokens.
 - Secrets are never displayed by the app.
