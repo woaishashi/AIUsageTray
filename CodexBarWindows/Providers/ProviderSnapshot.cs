@@ -18,6 +18,8 @@ internal static class WindowKind
     public const string ModelWeekly = "model-weekly";
     public const string Extra = "extra";
     public const string Info = "info";
+    public const string RobotTotal = "robot-total";
+    public const string RobotPart = "robot-part";
 }
 
 internal sealed record UsageWindow(
@@ -25,7 +27,8 @@ internal sealed record UsageWindow(
     string Summary,
     DateTimeOffset? ResetsAt = null,
     double? UsedPercent = null,
-    string Kind = WindowKind.Info);
+    string Kind = WindowKind.Info,
+    string? Value = null);
 
 internal sealed record ProviderSnapshot(
     string ProviderId,

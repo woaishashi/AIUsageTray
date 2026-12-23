@@ -16,7 +16,7 @@ internal sealed class PopoverView : Control
     private readonly List<(Rectangle Bounds, string Text)> _tips = new();
     public bool Compact { get; private set; } = true;
     public event Action? LayoutChanged;
-    public int PreferredLogicalWidth => Compact ? 9 + CompactNameWidth + 8 + CompactColumnStep * CompactColumns().Count - (CompactColumnStep - CompactColumnWidth) + 9 : DetailWidth;
+    public int PreferredLogicalWidth => Compact ? 9 + CompactNameWidth + 8 + CompactColumnStep * (CompactColumns().Count + (RobotSnapshot() is null ? 0 : 1)) - (CompactColumnStep - CompactColumnWidth) + 9 : DetailWidth;
 
     // 縮小表示の寸法（論理ピクセル）。列は「5時間・週間・モデル別の週間枠」。
     private const int CompactNameWidth = 54, CompactColumnWidth = 78, CompactColumnStep = 88, CompactRowHeight = 27, CompactRowsTop = 24;
@@ -24,6 +24,7 @@ internal sealed class PopoverView : Control
     // 詳細表示の幅。Claude のカード 1 枚分（2026-12-21 に Codex を外し、820 から縮めた）。
     private const int DetailWidth = 420;
     private static readonly Color ClaudeAccent = Color.FromArgb(236, 177, 143);
+    private static readonly Color RobotAccent = Color.FromArgb(159, 184, 245);
 
     public PopoverView(Action refresh, Action settings, Action exit)
     {
@@ -55,6 +56,8 @@ internal sealed class PopoverView : Control
     // Codex は 2026-12-21 に外した。データが届いても表示しない。
     private ProviderSnapshot ClaudeSnapshot() => _snapshots.FirstOrDefault(s => s.ProviderId == "claude")
         ?? new ProviderSnapshot("claude", "Claude", ProviderStatus.Pending, UiText.Checking, "", Array.Empty<UsageWindow>(), DateTimeOffset.Now);
+
+    private ProviderSnapshot? RobotSnapshot() => _snapshots.FirstOrDefault(s => s.ProviderId == RobotUsageProvider.ProviderId);
 
     protected override void Dispose(bool disposing)
     {
@@ -100,11 +103,18 @@ internal sealed class PopoverView : Control
         var cardHeight = CardHeight(claude);
         DrawCard(g, claude, new Rectangle(content.Left, top, content.Width, cardHeight), ClaudeAccent);
         var bottom = top + cardHeight;
-        foreach (var snapshot in _snapshots.Where(s => s.ProviderId is not "codex" and not "claude"))
+        foreach (var snapshot in _snapshots.Where(s => s.ProviderId is not "codex" and not "claude" and not RobotUsageProvider.ProviderId))
         {
             bottom += 16;
             var height = CardHeight(snapshot);
             DrawCard(g, snapshot, new Rectangle(content.Left, bottom, content.Width, height), Color.FromArgb(159, 184, 245));
+            bottom += height;
+        }
+        if (RobotSnapshot() is { } robot)
+        {
+            bottom += 16;
+            var height = 155 + 77 * robot.Windows.Count;
+            DrawRobotCard(g, robot, new Rectangle(content.Left, bottom, content.Width, height));
             bottom += height;
         }
         _contentHeight = bottom - top;
@@ -158,9 +168,13 @@ internal sealed class PopoverView : Control
     {
         Button(g, new Rectangle(w - 23, 4, 18, 18), "×", () => FindForm()?.Hide(), compact: true);
         var columns = CompactColumns();
+        var robot = RobotSnapshot();
         int ColumnX(int i) => 9 + CompactNameWidth + 8 + i * CompactColumnStep;
+        // × のボタンを避けて、全体の最後の列だけ幅を狭める。ロボットの列があるときは、ロボットの列が最後
         for (var i = 0; i < columns.Count; i++)
-            TextAt(g, columns[i].Label, ColumnX(i), 5, CompactColumnWidth - (i == columns.Count - 1 ? 14 : 0), 16, 7.5f, false, CodexColors.MutedText);
+            TextAt(g, columns[i].Label, ColumnX(i), 5, CompactColumnWidth - (i == columns.Count - 1 && robot is null ? 14 : 0), 16, 7.5f, false, CodexColors.MutedText);
+        if (robot is not null)
+            TextAt(g, "ロボット今月", ColumnX(columns.Count), 5, CompactColumnWidth - 14, 16, 7.5f, false, CodexColors.MutedText);
 
         var y = CompactRowsTop;
         foreach (var s in CompactProviders())
@@ -195,9 +209,34 @@ internal sealed class PopoverView : Control
                     g.FillRectangle(fill, x, y + 20, Math.Max(2, CompactColumnWidth * (float)Math.Clamp(value / 100, 0, 1)), 3);
                 }
             }
+            // ロボットの列があるときは、Claude の最後の列の右端までで止める（ロボットの列に重ねない）
             if (!anyMeter && s.Status != ProviderStatus.Available)
-                TextAt(g, s.Summary, ColumnX(0) + 22, y, w - ColumnX(0) - 30, 19, 8, false, CodexColors.MutedText);
+                TextAt(g, s.Summary, ColumnX(0) + 22, y, robot is null ? w - ColumnX(0) - 30 : ColumnX(columns.Count - 1) + CompactColumnWidth - (ColumnX(0) + 22), 19, 8, false, CodexColors.MutedText);
             y += CompactRowHeight;
+        }
+
+        if (robot is not null) DrawCompactRobot(g, robot, ColumnX(columns.Count), CompactRowsTop);
+    }
+
+    private void DrawCompactRobot(Graphics g, ProviderSnapshot robot, int x, int y)
+    {
+        var total = robot.Windows.FirstOrDefault(m => m.Kind == WindowKind.RobotTotal);
+        var value = total?.Value ?? "—";
+        var hasValue = value != "—";
+        var tip = robot.Details.Length > 0 ? robot.Details : robot.Summary;
+        // 列のどこでも同じ文が出るよう、値と小さい字のそれぞれの直後に範囲ごと置き換える
+        TextAt(g, value, x, y, 46, 19, 10, true, hasValue ? RobotAccent : CodexColors.MutedText);
+        _tips[^1] = (new Rectangle(x, y, CompactColumnWidth, 23), tip);
+        if (hasValue)
+        {
+            TextAt(g, "/" + RobotUsageProvider.MonthlyLimitYen.ToString("N0", System.Globalization.CultureInfo.InvariantCulture), x + 44, y + 1, 34, 18, 7.5f, false, CodexColors.MutedText, true);
+            _tips[^1] = (new Rectangle(x, y, CompactColumnWidth, 23), tip);
+        }
+        Glass(g, new Rectangle(x, y + 20, CompactColumnWidth, 3), 1, Color.FromArgb(28, 225, 237, 249));
+        if (total?.UsedPercent is double percent && percent > 0)
+        {
+            using var fill = new SolidBrush(percent >= 90 ? CodexColors.Error : RobotAccent);
+            g.FillRectangle(fill, x, y + 20, Math.Max(2, CompactColumnWidth * (float)Math.Clamp(percent / 100, 0, 1)), 3);
         }
     }
 
@@ -227,8 +266,7 @@ internal sealed class PopoverView : Control
         TextAt(g, s.DisplayName, x + 20, y, width - 102, 34, 17, true);
         TextAt(g, s.Plan ?? "—", card.Right - 110, y + 7, 88, 25, 9, true, accent, true);
         y += 43;
-        var status = s.Status switch { ProviderStatus.Available => "取得済み", ProviderStatus.Pending => "確認中", ProviderStatus.Error => "取得失敗", ProviderStatus.Warning => "要確認", _ => "未接続" };
-        TextAt(g, status + "  ·  " + s.Summary, x, y, width, 25, 8, false, CodexColors.MutedText);
+        TextAt(g, StatusText(s.Status) + "  ·  " + s.Summary, x, y, width, 25, 8, false, CodexColors.MutedText);
         y += 33;
         foreach (var meter in Meters(s))
         {
@@ -262,6 +300,45 @@ internal sealed class PopoverView : Control
         TextAt(g, $"取得 {s.RefreshedAt.LocalDateTime:M/d HH:mm}", x, card.Bottom - 39, width - 78, 23, 8, false, CodexColors.MutedText);
         var url = s.ProviderId switch { "claude" => "https://claude.ai/settings/usage", _ => "https://platform.openai.com/usage" };
         Button(g, new Rectangle(card.Right - 98, card.Bottom - 44, 78, 28), "使用状況 ↗", () => OpenUrl(url));
+    }
+
+    private static string StatusText(ProviderStatus status) => status switch
+    {
+        ProviderStatus.Available => "取得済み",
+        ProviderStatus.Pending => "確認中",
+        ProviderStatus.Error => "取得失敗",
+        ProviderStatus.Warning => "要確認",
+        _ => "未接続"
+    };
+
+    private void DrawRobotCard(Graphics g, ProviderSnapshot s, Rectangle card)
+    {
+        Glass(g, card, 18, Color.FromArgb(25, 228, 242, 255));
+        var x = card.Left + 20; var y = card.Top + 19; var width = card.Width - 40;
+        using (var dot = new SolidBrush(RobotAccent)) g.FillEllipse(dot, x, y + 11, 9, 9);
+        TextAt(g, s.DisplayName, x + 20, y, width - 102, 34, 17, true);
+        TextAt(g, s.Plan ?? "—", card.Right - 110, y + 7, 88, 25, 9, true, RobotAccent, true);
+        y += 43;
+        TextAt(g, StatusText(s.Status) + "  ·  " + s.Summary, x, y, width, 25, 8, false, CodexColors.MutedText);
+        y += 33;
+        foreach (var meter in s.Windows)
+        {
+            var isTotal = meter.Kind == WindowKind.RobotTotal;
+            TextAt(g, meter.Name, x, y, width - 105, 24, 10, true);
+            var value = isTotal && meter.UsedPercent is double used ? $"{meter.Value}（{used:0}%）" : meter.Value ?? "—";
+            TextAt(g, value, x + width - 105, y, 105, 25, 10, true, RobotAccent, true);
+            Glass(g, new Rectangle(x, y + 31, width, 6), 3, Color.FromArgb(28, 225, 237, 249));
+            if (meter.UsedPercent is double percent && percent > 0)
+            {
+                using var brush = new SolidBrush(isTotal && percent >= 90 ? CodexColors.Error : RobotAccent);
+                g.FillRectangle(brush, x + 1, y + 32, Math.Max(2, (width - 2) * (float)Math.Clamp(percent / 100, 0, 1)), 4);
+            }
+            TextAt(g, meter.Summary, x, y + 44, width, 23, 8, false, CodexColors.MutedText);
+            y += 77;
+        }
+        using (var line = new Pen(Color.FromArgb(30, Color.White))) g.DrawLine(line, x, y, x + width, y);
+        TextAt(g, $"取得 {s.RefreshedAt.LocalDateTime:M/d HH:mm}", x, card.Bottom - 39, width - 78, 23, 8, false, CodexColors.MutedText);
+        Button(g, new Rectangle(card.Right - 98, card.Bottom - 44, 78, 28), "使用状況 ↗", () => OpenUrl("https://aistudio.google.com/usage"));
     }
 
     private static string Remaining(DateTimeOffset reset)
@@ -335,9 +412,12 @@ internal sealed class PopoverView : Control
         DragIfMoved(e);
         var point = new Point((int)(e.X / (DeviceDpi / 96f)), (int)(e.Y / (DeviceDpi / 96f)));
         Cursor = _targets.Any(t => t.Bounds.Contains(point)) ? Cursors.Hand : Cursors.Default;
-        var tip = _tips.FirstOrDefault(t => t.Bounds.Contains(point)).Text ?? "";
+        var tip = TipAt(point);
         if (_tooltip.GetToolTip(this) != tip) _tooltip.SetToolTip(this, tip);
     }
+
+    /// <summary>論理ピクセルの位置にあるポインタの下の文。直近に描いた絵の範囲で探す。</summary>
+    internal string TipAt(Point logicalPoint) => _tips.FirstOrDefault(t => t.Bounds.Contains(logicalPoint)).Text ?? "";
 
     protected override void OnMouseDown(MouseEventArgs e)
     {

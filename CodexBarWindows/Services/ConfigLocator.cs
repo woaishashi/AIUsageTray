@@ -112,6 +112,10 @@ internal sealed class ConfigLocator
       "source": "api",
       "apiKey": null,
       "workspaceID": null
+    },
+    {
+      "id": "robot",
+      "enabled": true
     }
   ]
 }
@@ -125,6 +129,7 @@ This folder was created by AIUsageTray.
 Usage notes:
 - Claude local token usage is read from local jsonl session logs.
 - OpenAI API usage requires OPENAI_ADMIN_KEY or providers[].apiKey for id "openai".
+- Robot usage listens on UDP port 47811 for totals sent by the robot. Set providers[].enabled to false for id "robot" to turn it off.
 - Do not commit config.json if you add API keys, cookies, or tokens.
 - Secrets are never displayed by the app.
 

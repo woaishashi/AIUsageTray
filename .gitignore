@@ -5,6 +5,7 @@ obj/
 .vs/
 .tmp/
 .pio/
+.claude/worktrees/
 
 # Local CodexBar configs can contain API keys and cookies.
 .codexbar/
