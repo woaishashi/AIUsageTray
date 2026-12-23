@@ -24,14 +24,17 @@ After launch, AIUsageTray appears in the Windows notification area. Right-click 
 - Claude local usage: scans recent `.jsonl` project logs under `%CLAUDE_CONFIG_DIR%\projects`, `%USERPROFILE%\.config\claude\projects`, `%USERPROFILE%\.claude\projects`, and `%USERPROFILE%\.pi\agent\sessions`.
 - OpenAI: uses `OPENAI_ADMIN_KEY` first, then compatible config `providers[].apiKey` for provider `openai`. When configured, it calls the OpenAI Admin API costs and completions usage endpoints and displays only aggregate totals.
 - Robot: shows this month's usage of the care robot as one rough yen figure. The numbers come from two sources.
-  - Gemini: the robot (CoreS3) counts its own month total and sends it over the LAN by UDP to port `47811`. One datagram is one JSON object (UTF-8, at most 512 bytes), for example `{"v":1,"kind":"robot-usage","id":"4F39DC","provider":"gemini","month":202612,"month_yen":150.25,"month_in":1200000,"month_out":86000}`. `month_yen` is the robot's running total for that month, so a lost datagram is made up by the next one. `month_in` and `month_out` (month token totals) are optional.
-  - A datagram is accepted only when all of these hold; anything else is dropped silently: 1 to 512 bytes; a JSON object; `v` is the integer 1; `kind` is `"robot-usage"`; `id` is 1 to 16 characters of ASCII `A-Z a-z 0-9 _ -`; `provider` is `"gemini"` or `"openai"` (lower case); `month` is an integer `yyyymm` from 200001 to 209912 with a month of 01 to 12; `month_yen` is a number from 0 to 1,000,000; `month_in` and `month_out`, when present, are integers from 0 to 10^12. `v`, `kind`, `id`, `provider`, `month` and `month_yen` are required.
+  - Gemini: the Gemini API cost for the current UTC month, read from the Cloud Billing export in BigQuery. The app signs in with a service account key, runs one query, and sums `cost` for the rows whose service name contains `gemini` or `generative language`. `cost` is the amount before credits, so it shows what was used, not what will be invoiced.
+    - Set the key file and the table with the environment variables `AIUSAGETRAY_GCP_KEY_FILE` and `AIUSAGETRAY_GCP_BILLING_TABLE`, or with `keyFile` and `billingTable` on the provider entry for id `robot`. The table is written as `project.dataset.table`, for example `my-proj.billing_export.gcp_billing_export_v1_0123AB_CDEF45_678901`.
+    - In Google Cloud: turn on the standard usage cost export for the billing account (Billing → Billing export → BigQuery export), create a service account with the roles BigQuery Job User on the project and BigQuery Data Viewer on the dataset, and download its JSON key. A multi-region dataset (US or EU) is filled from the start of the previous month; a single-region dataset only from the day the export was turned on.
+    - The export is half a day to a day behind. The app asks Google at most once every 30 minutes, and again when the UTC day changes or the setting changes.
+    - When a later request fails, the amount already read for the same month and the same setting stays on show, with the failure written under it and the card marked `要確認`. A failed request is tried again at the next refresh.
+    - A cost in JPY is shown as is. A cost in USD is converted at a fixed 1 USD = 150 JPY. Other currencies are reported as a failure.
+    - The key file gives read access to your billing data. Keep it out of the repository and out of shared folders.
   - GPT: the OpenAI Admin API cost for the current UTC month (the same key lookup as the OpenAI provider), converted at a fixed 1 USD = 150 JPY.
-  - The first time the app runs, Windows Firewall asks whether to allow it on private networks. Allow it, or the robot's datagrams never arrive.
   - The amounts are rough. The rate (150 yen per dollar) and the monthly limit (3,000 yen) are fixed in code and cannot be set in the config. Set `providers[].enabled` to `false` for id `robot` to turn the provider off.
-  - A datagram whose `month` is later than this PC's current month is dropped, so a robot with a wrong clock cannot hide the real total. A datagram for a past month is kept but not counted.
-  - The totals the robots sent are kept in `%LOCALAPPDATA%\AIUsageTray\robot-usage.json` so they survive a restart. The file is written at most once every 10 seconds and once more when the app exits. At most 64 robot-and-provider pairs are kept; when the table is full, entries for past months are dropped first.
-  - There is no authentication. Anyone on the same LAN can send a datagram and change the number shown. Treat the figure as a rough guide, and check the provider's own dashboard before acting on it.
+  - Both figures cover everything billed under that key or billing account, not only the robot.
+  - The app no longer listens on the network. An earlier version received totals from the robot over UDP port `47811`; that was removed on 2026-12-23.
 
 ## Compatible Config Lookup
 
@@ -45,11 +48,12 @@ The app reads provider settings from config but does not print, log, or write se
 
 ## Overview
 
-- The glass-style overview is a single Claude card (420 wide), including all returned model-specific quota windows. Scroll to see additional providers or overflow rows.
+- The glass-style overview shows one card at a time (420 wide). The Claude card includes all returned model-specific quota windows. The window is as tall as the card on show, so there is no scrolling.
+- When there is more than one card (Claude, then other providers, then Robot), click inside the card to move to the next one. Small dots under the card show how many cards there are and which one is on show. The buttons inside a card keep their own action.
 - The default compact view is a small strip: one Claude row, one column per quota (five-hour, weekly, and each model-specific weekly window such as Fable), each with used percent, time until reset (`2:59` under a day, `2日14h` otherwise), and a thin bar. Hover a cell for the exact reset time.
 - When the Robot provider is on, the compact view gets one more column, `ロボット今月`: this month's rough yen total against the 3,000 yen limit, with a thin bar. Hover the column for the breakdown (Gemini, GPT, today).
-- The full overview also gets a Robot card below the Claude card (this month's total, the Gemini part and the GPT part). It is reached by scrolling.
-- Double-click the window (or right-click → `詳細表示`) for the full overview; `縮小表示` returns. Drag anywhere in the compact view to move it.
+- The full overview also gets a Robot card (this month's total, the Gemini part and the GPT part).
+- Double-click the window (or right-click → `詳細表示`) for the full overview; `縮小表示` returns. Double-clicking the `ロボット今月` column opens the Robot card; double-clicking anywhere else opens the Claude card. Drag anywhere in the compact view to move it.
 - Claude continues to use the existing OAuth usage client. If its login has expired, sign in through Claude Code and refresh this app.
 - The glass appearance uses layered gradients and translucent cards; it does not blur the desktop behind the window.
 

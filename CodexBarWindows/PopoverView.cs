@@ -11,12 +11,15 @@ internal sealed class PopoverView : Control
     private readonly List<(Rectangle Bounds, Action Action)> _targets = new();
     private IReadOnlyList<ProviderSnapshot> _snapshots = Array.Empty<ProviderSnapshot>();
     private string _message = "";
-    private int _scroll, _contentHeight;
     private readonly ToolTip _tooltip = new();
     private readonly List<(Rectangle Bounds, string Text)> _tips = new();
     public bool Compact { get; private set; } = true;
     public event Action? LayoutChanged;
-    public int PreferredLogicalWidth => Compact ? 9 + CompactNameWidth + 8 + CompactColumnStep * (CompactColumns().Count + (RobotSnapshot() is null ? 0 : 1)) - (CompactColumnStep - CompactColumnWidth) + 9 : DetailWidth;
+
+    // 「使用状況 ↗」で開く処理。テストでブラウザを開かないため差し替えられる
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal Action<string> UrlOpener { get; set; } = OpenUrl;
+    public int PreferredLogicalWidth => Compact ? ColumnX(CompactColumns().Count + (RobotSnapshot() is null ? 0 : 1)) - (CompactColumnStep - CompactColumnWidth) + 9 : DetailWidth;
 
     // 縮小表示の寸法（論理ピクセル）。列は「5時間・週間・モデル別の週間枠」。
     private const int CompactNameWidth = 54, CompactColumnWidth = 78, CompactColumnStep = 88, CompactRowHeight = 27, CompactRowsTop = 24;
@@ -51,7 +54,40 @@ internal sealed class PopoverView : Control
         _snapshots = snapshots; _message = message; Invalidate();
     }
 
-    public int PreferredLogicalHeight => Compact ? CompactRowsTop + CompactRowHeight + 4 : Math.Clamp(157 + CardHeight(ClaudeSnapshot()), 580, 760);
+    public int PreferredLogicalHeight
+    {
+        get
+        {
+            if (Compact) return CompactRowsTop + CompactRowHeight + 4;
+            var (cards, current) = DetailState();
+            return 157 + cards[current].Height + (cards.Count >= 2 ? 16 : 0);
+        }
+    }
+
+    private const int DotSize = 7, DotGap = 7;
+
+    private sealed record DetailCard(ProviderSnapshot Snapshot, int Height, Color Accent);
+
+    private int _detailIndex;
+
+    // 詳細表示のカードの並びと、出しているカードの番号。
+    // 並びは Claude、ほかの提供元（codex・claude・robot 以外）、最後にロボット。番号は、提供元が減っても範囲に収める
+    private (List<DetailCard> Cards, int Current) DetailState()
+    {
+        var cards = new List<DetailCard>();
+        var claude = ClaudeSnapshot();
+        cards.Add(new DetailCard(claude, CardHeight(claude), ClaudeAccent));
+        foreach (var snapshot in _snapshots.Where(s => s.ProviderId is not "codex" and not "claude" and not RobotUsageProvider.ProviderId))
+            cards.Add(new DetailCard(snapshot, CardHeight(snapshot), Color.FromArgb(159, 184, 245)));
+        if (RobotSnapshot() is { } robot)
+            cards.Add(new DetailCard(robot, 155 + 77 * robot.Windows.Count, RobotAccent));
+        return (cards, Math.Clamp(_detailIndex, 0, cards.Count - 1));
+    }
+
+    private static Rectangle DetailCardBounds(int w, DetailCard card) => new(20, 91, w - 40, card.Height);
+
+    // 縮小表示の i 番目の列の左端
+    private static int ColumnX(int i) => 9 + CompactNameWidth + 8 + i * CompactColumnStep;
 
     // Codex は 2026-12-21 に外した。データが届いても表示しない。
     private ProviderSnapshot ClaudeSnapshot() => _snapshots.FirstOrDefault(s => s.ProviderId == "claude")
@@ -95,42 +131,19 @@ internal sealed class PopoverView : Control
         Button(g, new Rectangle(w - 74, 24, 30, 34), "−", () => { if (FindForm() is { } f) f.WindowState = FormWindowState.Minimized; });
         Button(g, new Rectangle(w - 38, 24, 30, 34), "×", () => FindForm()?.Hide());
 
-        var content = new Rectangle(20, 91, w - 40, h - 157);
-        var state = g.Save();
-        g.SetClip(content);
-        var claude = ClaudeSnapshot();
-        var top = content.Top - _scroll;
-        var cardHeight = CardHeight(claude);
-        DrawCard(g, claude, new Rectangle(content.Left, top, content.Width, cardHeight), ClaudeAccent);
-        var bottom = top + cardHeight;
-        foreach (var snapshot in _snapshots.Where(s => s.ProviderId is not "codex" and not "claude" and not RobotUsageProvider.ProviderId))
+        // カードは 1 枚だけ。複数あるときは、枠をクリックすると次のカードへ替わり、下に点を並べる。
+        var (cards, current) = DetailState();
+        var card = DetailCardBounds(w, cards[current]);
+        if (cards[current].Snapshot.ProviderId == RobotUsageProvider.ProviderId) DrawRobotCard(g, cards[current].Snapshot, card);
+        else DrawCard(g, cards[current].Snapshot, card, cards[current].Accent);
+        if (cards.Count >= 2)
         {
-            bottom += 16;
-            var height = CardHeight(snapshot);
-            DrawCard(g, snapshot, new Rectangle(content.Left, bottom, content.Width, height), Color.FromArgb(159, 184, 245));
-            bottom += height;
-        }
-        if (RobotSnapshot() is { } robot)
-        {
-            bottom += 16;
-            var height = 155 + 77 * robot.Windows.Count;
-            DrawRobotCard(g, robot, new Rectangle(content.Left, bottom, content.Width, height));
-            bottom += height;
-        }
-        _contentHeight = bottom - top;
-        g.Restore(state);
-        // Do not allow clipped card links to intercept footer or header clicks.
-        for (var i = _targets.Count - 1; i >= 4; i--)
-        {
-            var target = _targets[i];
-            _targets[i] = (Rectangle.Intersect(target.Bounds, content), target.Action);
-        }
-        if (_contentHeight > content.Height)
-        {
-            var trackHeight = content.Height;
-            var thumbHeight = Math.Max(28, trackHeight * trackHeight / _contentHeight);
-            var thumbY = content.Top + (trackHeight - thumbHeight) * _scroll / Math.Max(1, _contentHeight - content.Height);
-            Glass(g, new Rectangle(w - 9, thumbY, 4, thumbHeight), 2, Color.FromArgb(140, 186, 208, 228));
+            var left = (w - (cards.Count * DotSize + (cards.Count - 1) * DotGap)) / 2;
+            for (var i = 0; i < cards.Count; i++)
+            {
+                using var dot = new SolidBrush(i == current ? cards[i].Accent : Color.FromArgb(72, 225, 237, 249));
+                g.FillEllipse(dot, left + i * (DotSize + DotGap), card.Bottom + 5, DotSize, DotSize);
+            }
         }
         TextAt(g, _message, 23, h - 48, w - 210, 27, 8, false, CodexColors.MutedText);
         Button(g, new Rectangle(w - 177, h - 52, 70, 32), "設定", _settings);
@@ -140,7 +153,6 @@ internal sealed class PopoverView : Control
     public void ToggleLayout()
     {
         Compact = !Compact;
-        _scroll = 0;
         LayoutChanged?.Invoke();
         Invalidate();
     }
@@ -169,7 +181,6 @@ internal sealed class PopoverView : Control
         Button(g, new Rectangle(w - 23, 4, 18, 18), "×", () => FindForm()?.Hide(), compact: true);
         var columns = CompactColumns();
         var robot = RobotSnapshot();
-        int ColumnX(int i) => 9 + CompactNameWidth + 8 + i * CompactColumnStep;
         // × のボタンを避けて、全体の最後の列だけ幅を狭める。ロボットの列があるときは、ロボットの列が最後
         for (var i = 0; i < columns.Count; i++)
             TextAt(g, columns[i].Label, ColumnX(i), 5, CompactColumnWidth - (i == columns.Count - 1 && robot is null ? 14 : 0), 16, 7.5f, false, CodexColors.MutedText);
@@ -299,7 +310,7 @@ internal sealed class PopoverView : Control
         if (extra is not null) TextAt(g, extra.Summary, x, y + 76, width, 22, 8, false, CodexColors.MutedText);
         TextAt(g, $"取得 {s.RefreshedAt.LocalDateTime:M/d HH:mm}", x, card.Bottom - 39, width - 78, 23, 8, false, CodexColors.MutedText);
         var url = s.ProviderId switch { "claude" => "https://claude.ai/settings/usage", _ => "https://platform.openai.com/usage" };
-        Button(g, new Rectangle(card.Right - 98, card.Bottom - 44, 78, 28), "使用状況 ↗", () => OpenUrl(url));
+        Button(g, new Rectangle(card.Right - 98, card.Bottom - 44, 78, 28), "使用状況 ↗", () => UrlOpener(url));
     }
 
     private static string StatusText(ProviderStatus status) => status switch
@@ -338,7 +349,7 @@ internal sealed class PopoverView : Control
         }
         using (var line = new Pen(Color.FromArgb(30, Color.White))) g.DrawLine(line, x, y, x + width, y);
         TextAt(g, $"取得 {s.RefreshedAt.LocalDateTime:M/d HH:mm}", x, card.Bottom - 39, width - 78, 23, 8, false, CodexColors.MutedText);
-        Button(g, new Rectangle(card.Right - 98, card.Bottom - 44, 78, 28), "使用状況 ↗", () => OpenUrl("https://aistudio.google.com/usage"));
+        Button(g, new Rectangle(card.Right - 98, card.Bottom - 44, 78, 28), "使用状況 ↗", () => UrlOpener("https://aistudio.google.com/usage"));
     }
 
     private static string Remaining(DateTimeOffset reset)
@@ -398,12 +409,12 @@ internal sealed class PopoverView : Control
         g.FillPath(brush, path);
     }
 
-    protected override void OnMouseWheel(MouseEventArgs e)
+    // 詳細表示のカードの上か。カードが 2 枚以上あるときだけ、クリックで次のカードへ替わる
+    private bool OnSwitchableCard(Point point)
     {
-        base.OnMouseWheel(e);
-        if (Compact) return;
-        _scroll = Math.Clamp(_scroll - e.Delta / 3, 0, Math.Max(0, _contentHeight - ((int)(Height / (DeviceDpi / 96f)) - 157)));
-        Invalidate();
+        if (Compact) return false;
+        var (cards, current) = DetailState();
+        return cards.Count >= 2 && DetailCardBounds((int)(Width / (DeviceDpi / 96f)), cards[current]).Contains(point);
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
@@ -411,7 +422,7 @@ internal sealed class PopoverView : Control
         base.OnMouseMove(e);
         DragIfMoved(e);
         var point = new Point((int)(e.X / (DeviceDpi / 96f)), (int)(e.Y / (DeviceDpi / 96f)));
-        Cursor = _targets.Any(t => t.Bounds.Contains(point)) ? Cursors.Hand : Cursors.Default;
+        Cursor = _targets.Any(t => t.Bounds.Contains(point)) || OnSwitchableCard(point) ? Cursors.Hand : Cursors.Default;
         var tip = TipAt(point);
         if (_tooltip.GetToolTip(this) != tip) _tooltip.SetToolTip(this, tip);
     }
@@ -423,9 +434,26 @@ internal sealed class PopoverView : Control
     {
         base.OnMouseDown(e);
         if (e.Button != MouseButtons.Left) return;
-        if (e.Clicks >= 2) { ToggleLayout(); return; }
         var point = new Point((int)(e.X / (DeviceDpi / 96f)), (int)(e.Y / (DeviceDpi / 96f)));
+        if (e.Clicks >= 2)
+        {
+            // 縮小表示のダブルクリックは、押した場所で開くカードを決める。ロボットの列ならロボット、それ以外は Claude
+            if (Compact)
+                _detailIndex = RobotSnapshot() is not null && point.X >= ColumnX(CompactColumns().Count) - 5
+                    ? DetailState().Cards.Count - 1
+                    : 0;
+            ToggleLayout();
+            return;
+        }
         foreach (var target in _targets) if (target.Bounds.Contains(point)) { target.Action(); return; }
+        if (OnSwitchableCard(point))
+        {
+            var (cards, current) = DetailState();
+            _detailIndex = (current + 1) % cards.Count;
+            LayoutChanged?.Invoke();
+            Invalidate();
+            return;
+        }
         // 動かし始めてから移動に入る。すぐ移動に入ると、ダブルクリックが届かない。
         if (Compact || point.Y < 85) _dragFrom = e.Location;
     }

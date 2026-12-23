@@ -129,7 +129,7 @@ This folder was created by AIUsageTray.
 Usage notes:
 - Claude local token usage is read from local jsonl session logs.
 - OpenAI API usage requires OPENAI_ADMIN_KEY or providers[].apiKey for id "openai".
-- Robot usage listens on UDP port 47811 for totals sent by the robot. Set providers[].enabled to false for id "robot" to turn it off.
+- Robot usage reads the Gemini API cost from a BigQuery billing export (AIUSAGETRAY_GCP_KEY_FILE and AIUSAGETRAY_GCP_BILLING_TABLE, or keyFile and billingTable for id "robot") and the OpenAI cost from the Admin API.
 - Do not commit config.json if you add API keys, cookies, or tokens.
 - Secrets are never displayed by the app.
 
@@ -171,4 +171,10 @@ internal sealed class ProviderConfig
 
     [JsonPropertyName("workspaceID")]
     public string? WorkspaceID { get; set; }
+
+    [JsonPropertyName("keyFile")]
+    public string? KeyFile { get; set; }
+
+    [JsonPropertyName("billingTable")]
+    public string? BillingTable { get; set; }
 }

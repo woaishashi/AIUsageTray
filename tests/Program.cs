@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using CodexBarWindows;
@@ -98,11 +99,9 @@ internal static class Program
         Check(TrayApplicationContext.FormatUsageWindow(new UsageWindow("5時間", "S")) == "5時間: S", "tray menu 23: a window without a value");
         Check(TrayApplicationContext.FormatUsageWindow(new UsageWindow("5時間", "S", T0)).StartsWith("5時間: S; ") && TrayApplicationContext.FormatUsageWindow(new UsageWindow("5時間", "S", T0)).Length > "5時間: S; ".Length,
             "tray menu 23: a reset time follows after a semicolon");
-        RobotPacketChecks();
-        RobotStoreChecks();
-        RobotListenerChecks();
         OpenAIProviderChecks();
         OpenAIFetchChecks();
+        GcpBillingChecks();
         RobotProviderChecks();
         ProviderOrderChecks();
         RobotViewChecks(claude, now);
@@ -110,13 +109,13 @@ internal static class Program
     }
 
     // ---- F. 画面（PopoverView・StatusForm） ----
-    private const string RobotDetails = "ロボット 今月 ¥212（概算）  ·  Gemini ¥150  ·  GPT ¥62  ·  今日 ¥47（2往復）";
+    private const string RobotDetails = "ロボット 今月 ¥212（概算）  ·  Gemini ¥150  ·  GPT ¥62  ·  今日 ¥55";
 
-    // D1 と同じ中身の手作りの snapshot。合計の棒の割合だけ変えられる
+    // H1 と同じ中身の手作りの snapshot。合計の棒の割合だけ変えられる
     private static ProviderSnapshot MakeRobot(DateTimeOffset now, double totalPercent = 7.05, string totalValue = "¥212", double? geminiPercent = 70.92, string geminiValue = "¥150") =>
         new("robot", "ロボット", ProviderStatus.Available, "今月 ¥212 / 上限 ¥3,000", RobotDetails,
-            [new("今月の合計", "今日 ¥47 · 2 往復\u3000／\u3000上限まで ¥2,788", null, totalPercent, WindowKind.RobotTotal, totalValue),
-             new("Gemini（CoreS3）", "機体が数えたトークン × 単価 · 入力 1.2M ／ 出力 86K", null, geminiPercent, WindowKind.RobotPart, geminiValue),
+            [new("今月の合計", "今日 ¥55\u3000／\u3000上限まで ¥2,788", null, totalPercent, WindowKind.RobotTotal, totalValue),
+             new("Gemini（Google）", "Google の請求（半日〜1 日遅れ）", null, geminiPercent, WindowKind.RobotPart, geminiValue),
              new("GPT（OpenAI）", "OpenAI の請求 $0.41 × 150 円 · 入力 310K ／ 出力 22K", null, 29.08, WindowKind.RobotPart, "¥62")],
             now, "概算");
 
@@ -154,11 +153,11 @@ internal static class Program
         Check(view.TipAt(new Point(430, 30)) == RobotDetails && view.TipAt(new Point(470, 30)) == RobotDetails, "robot view F2: the whole robot column shows the details");
         Check(view.TipAt(new Point(140, 30)).Contains("セッション"), "robot view F2: the Claude column keeps its own tip");
         // F3 窓が無いとき
-        var none = new ProviderSnapshot("robot", "ロボット", ProviderStatus.Unavailable, "機体の数字も OpenAI の鍵もありません", "", Array.Empty<UsageWindow>(), now, "概算");
+        var none = new ProviderSnapshot("robot", "ロボット", ProviderStatus.Unavailable, "Google の請求の設定も OpenAI の鍵もありません", "", Array.Empty<UsageWindow>(), now, "概算");
         using (var noneView = CompactView(claude, none))
         {
             RenderAt(noneView, 96);
-            Check(noneView.PreferredLogicalWidth == 510 && noneView.TipAt(new Point(430, 30)) == "機体の数字も OpenAI の鍵もありません", "robot view F3: a robot without windows shows its summary");
+            Check(noneView.PreferredLogicalWidth == 510 && noneView.TipAt(new Point(430, 30)) == "Google の請求の設定も OpenAI の鍵もありません", "robot view F3: a robot without windows shows its summary");
         }
         // F4 棒の色
         foreach (var (percent, expected) in new[] { (50.0, RobotAccentColor), (89.9, RobotAccentColor), (90.0, RobotErrorColor) })
@@ -199,40 +198,265 @@ internal static class Program
             Check(failView.Size == new Size(334, 55), "robot view F7: size with a failed Claude is 334x55");
             Check(failView.TipAt(new Point(260, 30)) == RobotDetails, "robot view F7: the failure text does not cover the robot column");
         }
-        // F5 詳細表示にロボットのカードが出る
-        var wheel = typeof(Control).GetMethod("OnMouseWheel", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
-        var down = typeof(Control).GetMethod("OnMouseDown", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
-        byte[] DetailPicture(ProviderSnapshot r, out byte[] beforeScroll, string? savePath = null)
+        DetailChecks(claude, now);
+    }
+
+    // ---- I. 詳細表示（カードは 1 枚。枠をクリックすると次のカードへ） ----
+    private static readonly Color ClaudeAccentColor = Color.FromArgb(236, 177, 143);
+    private static readonly Color OpenAIAccentColor = Color.FromArgb(159, 184, 245);
+    private const int ClaudeCardHeight = 574;   // 266 + 77 * 4（5時間・週間・Sonnet・Opus）
+    private const int RobotCardHeight = 386;    // 155 + 77 * 3
+
+    private static void DetailChecks(ProviderSnapshot claude, DateTimeOffset now)
+    {
+        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var down = typeof(Control).GetMethod("OnMouseDown", flags)!;
+        var wheel = typeof(Control).GetMethod("OnMouseWheel", flags)!;
+        var move = typeof(Control).GetMethod("OnMouseMove", flags)!;
+        void Click(Control v, int x, int y, int clicks = 1) => down.Invoke(v, [new MouseEventArgs(MouseButtons.Left, clicks, x, y, 0)]);
+        StatusForm Open(params ProviderSnapshot[] snapshots)
         {
-            using var form = new StatusForm(() => { }, () => { }, () => { });
-            form.SetSnapshots([claude, r], "");
-            var v = form.Controls[0];
-            down.Invoke(v, [new MouseEventArgs(MouseButtons.Left, 2, 100, 30, 0)]);
-            beforeScroll = RenderAt(v, 96);
-            wheel.Invoke(v, [new MouseEventArgs(MouseButtons.None, 0, 100, 300, -3000)]);
-            var after = RenderAt(v, 96);
-            if (savePath is not null)
-            {
-                using var bmp = new Bitmap(new MemoryStream(after));
-                bmp.Save(savePath);
-            }
-            return after;
+            var form = new StatusForm(() => { }, () => { }, () => { });
+            form.SetSnapshots(snapshots, "");
+            return form;
         }
-        var picA = DetailPicture(robot, out var beforeA, ".tmp/overview-robot-test.png");
-        var picB = DetailPicture(MakeRobot(now, totalValue: "¥999"), out var beforeB);
-        Check(beforeA.SequenceEqual(beforeB), "robot view F5: before scrolling only the Claude card is visible");
-        Check(!picA.SequenceEqual(picB), "robot view F5: the robot card shows after scrolling down");
-        // F5b 詳細のカードの棒の色
-        Color DetailPixel(ProviderSnapshot r, int x, int y)
+        // 描いてから押す（ボタンは描いたときにだけ作られる）
+        Color Pixel(Control v, int x, int y)
         {
-            using var bmp = new Bitmap(new MemoryStream(DetailPicture(r, out _)));
+            using var bmp = new Bitmap(new MemoryStream(RenderAt(v, 96)));
             return bmp.GetPixel(x, y);
         }
-        Check(DetailPixel(MakeRobot(now, 50), 45, 408).ToArgb() == RobotAccentColor.ToArgb(), "robot view F5b: total bar at 50%");
-        Check(DetailPixel(MakeRobot(now, 89.9), 45, 408).ToArgb() == RobotAccentColor.ToArgb(), "robot view F5b: total bar at 89.9%");
-        Check(DetailPixel(MakeRobot(now, 90), 45, 408).ToArgb() == RobotErrorColor.ToArgb(), "robot view F5b: total bar at 90% is red");
-        Check(DetailPixel(MakeRobot(now, geminiPercent: 95), 45, 485).ToArgb() == RobotAccentColor.ToArgb(), "robot view F5b: part bar is never red");
-        Check(DetailPixel(MakeRobot(now, geminiPercent: null, geminiValue: "—"), 45, 485).ToArgb() != RobotAccentColor.ToArgb(), "robot view F5b: a part without a number has no bar");
+        // 色が accent に近い画素の、いちばん端から端まで。横（y を固定）か縦（x を固定）に from〜to を調べる
+        (int First, int Last) DotSpan(Control v, Color accent, int from, int to, int fixedAt, bool horizontal)
+        {
+            using var bmp = new Bitmap(new MemoryStream(RenderAt(v, 96)));
+            var hits = Enumerable.Range(from, to - from + 1).Where(i =>
+            {
+                var c = horizontal ? bmp.GetPixel(i, fixedAt) : bmp.GetPixel(fixedAt, i);
+                return Math.Abs(c.R - accent.R) + Math.Abs(c.G - accent.G) + Math.Abs(c.B - accent.B) < 150;
+            }).ToList();
+            return hits.Count == 0 ? (-1, -1) : (hits[0], hits[^1]);
+        }
+        var robot = MakeRobot(now);
+        var openai = new ProviderSnapshot("openai", "OpenAI", ProviderStatus.Available, "ok", "",
+            [new("セッション", "", now.AddHours(3), 10, WindowKind.Session), new("週間", "", now.AddDays(4), 20, WindowKind.Weekly)], now, "API");
+
+        // I1 縮小表示の左側をダブルクリックすると Claude のカード。点は 2 つで、1 つ目が Claude の色
+        using (var w = Open(claude, robot))
+        {
+            var v = w.Controls[0];
+            Click(v, 100, 30, 2);
+            Check(w.Size == new Size(420, 157 + ClaudeCardHeight + 16), "detail I1: the Claude card with room for the dots");
+            Check(Pixel(v, 202, 91 + ClaudeCardHeight + 8).ToArgb() == ClaudeAccentColor.ToArgb(), "detail I1: the first dot has the Claude colour");
+            Check(Pixel(v, 216, 91 + ClaudeCardHeight + 8).ToArgb() != RobotAccentColor.ToArgb(), "detail I1: the second dot is not lit");
+            using (var bmp = new Bitmap(new MemoryStream(RenderAt(v, 96)))) bmp.Save(".tmp/detail-claude-test.png");
+            // I1b 点は直径 7 で、左上は (199, 670)（カードの下端 665 から 5 下）。
+            // GDI+ は半画素ずらして描くので、色が満ちる画素は x 200〜205・y 671〜676（両端の 199・206 と 670・677 は薄い）
+            Check(DotSpan(v, ClaudeAccentColor, 190, 212, 673, true) == (200, 205), "detail I1b: the first dot is solid from x 200 to 205");
+            Check(DotSpan(v, ClaudeAccentColor, 660, 685, 202, false) == (671, 676), "detail I1b: the first dot is solid from y 671 to 676");
+            // 点いていない点も見える（すぐ上の地より明るい）
+            Check(Pixel(v, 216, 673).GetBrightness() - Pixel(v, 216, 667).GetBrightness() > 0.05f, "detail I1b: the unlit dot is visible");
+
+            // I2 カードの中をクリックするとロボットのカード
+            RenderAt(v, 96);
+            Click(v, 200, 300);
+            Check(w.Size == new Size(420, 157 + RobotCardHeight + 16), "detail I2: a click in the card shows the robot card");
+            Check(Pixel(v, 216, 485).ToArgb() == RobotAccentColor.ToArgb(), "detail I2: the second dot has the robot colour");
+            Check(Pixel(v, 202, 485).ToArgb() != ClaudeAccentColor.ToArgb(), "detail I2: the first dot is not lit");
+            using (var bmp = new Bitmap(new MemoryStream(RenderAt(v, 96)))) bmp.Save(".tmp/detail-robot-test.png");
+            // I2b 2 つ目の点は、間を 7 あけた左上 (213, 482)（カードの下端 477 から 5 下）。色が満ちる画素は x 214〜219・y 483〜488
+            Check(DotSpan(v, RobotAccentColor, 207, 226, 485, true) == (214, 219), "detail I2b: the second dot is solid from x 214 to 219");
+            Check(DotSpan(v, RobotAccentColor, 472, 497, 216, false) == (483, 488), "detail I2b: the second dot is solid from y 483 to 488");
+
+            // I3 もう 1 回クリックすると最初へ戻る
+            Click(v, 200, 300);
+            Check(w.Size == new Size(420, 157 + ClaudeCardHeight + 16), "detail I3: the next click goes back to the first card");
+            Check(Pixel(v, 202, 91 + ClaudeCardHeight + 8).ToArgb() == ClaudeAccentColor.ToArgb() && Pixel(v, 216, 91 + ClaudeCardHeight + 8).ToArgb() != RobotAccentColor.ToArgb(), "detail I3: the dots follow");
+
+            // I14 カードの上は手の形
+            RenderAt(v, 96);
+            move.Invoke(v, [new MouseEventArgs(MouseButtons.None, 0, 200, 300, 0)]);
+            Check(v.Cursor == Cursors.Hand, "detail I14: the pointer is a hand over the card");
+
+            // I15 切り替わるのはカードの中だけ。カードは (20, 91) から幅 380・高さ 574
+            var claudeSize = new Size(420, 157 + ClaudeCardHeight + 16);
+            var robotSize = new Size(420, 157 + RobotCardHeight + 16);
+            foreach (var (x, y) in new[] { (19, 300), (400, 300), (200, 90), (200, 91 + ClaudeCardHeight), (202, 91 + ClaudeCardHeight + 8), (100, 91 + ClaudeCardHeight + 60) })
+            {
+                RenderAt(v, 96);
+                Click(v, x, y);
+                Check(w.Size == claudeSize, $"detail I15: a click at ({x}, {y}) outside the card changes nothing");
+            }
+            foreach (var (x, y) in new[] { (20, 91), (399, 91 + ClaudeCardHeight - 1) })
+            {
+                RenderAt(v, 96);
+                Click(v, x, y);
+                Check(w.Size == robotSize, $"detail I15: a click at ({x}, {y}) on the edge of the card switches");
+                RenderAt(v, 96);
+                Click(v, 200, 300);
+                Check(w.Size == claudeSize, "detail I15: and a click in the robot card goes back");
+            }
+        }
+
+        // I4・I5 縮小表示のどこでダブルクリックするかで、開くカードを決める
+        using (var w = Open(claude, robot))
+        {
+            Click(w.Controls[0], 460, 30, 2);
+            Check(w.Height == 157 + RobotCardHeight + 16, "detail I4: a double click on the robot column opens the robot card");
+        }
+        using (var w = Open(claude, robot))
+        {
+            Click(w.Controls[0], 417, 30, 2);
+            Check(w.Height == 157 + ClaudeCardHeight + 16, "detail I5: x=417 is still the Claude column");
+        }
+        using (var w = Open(claude, robot))
+        {
+            Click(w.Controls[0], 418, 30, 2);
+            Check(w.Height == 157 + RobotCardHeight + 16, "detail I5: x=418 is the robot column");
+        }
+
+        // I6 カードが 1 枚なら、クリックしても替わらず点も出ない
+        using (var w = Open(claude))
+        {
+            var v = w.Controls[0];
+            Click(v, 100, 30, 2);
+            Check(w.Height == 157 + ClaudeCardHeight, "detail I6: one card has no room for dots");
+            var before = RenderAt(v, 96);
+            Click(v, 200, 300);
+            Check(w.Height == 157 + ClaudeCardHeight && before.SequenceEqual(RenderAt(v, 96)), "detail I6: a click in a single card changes nothing");
+            move.Invoke(v, [new MouseEventArgs(MouseButtons.None, 0, 200, 300, 0)]);
+            Check(v.Cursor != Cursors.Hand, "detail I14: no hand over a single card");
+        }
+
+        // I7 ホイールを回しても絵は変わらない
+        using (var w = Open(claude, robot))
+        {
+            var v = w.Controls[0];
+            Click(v, 100, 30, 2);
+            var before = RenderAt(v, 96);
+            wheel.Invoke(v, [new MouseEventArgs(MouseButtons.None, 0, 100, 300, -3000)]);
+            Check(before.SequenceEqual(RenderAt(v, 96)), "detail I7: the wheel does not scroll");
+        }
+
+        // I4b ロボットが無いときは、縮小表示の右端でダブルクリックしても Claude のカード
+        using (var w = Open(claude, openai))
+        {
+            // 列が 4 つなので、ロボットの列があれば x=418 から先がその列になる
+            Check(w.Controls[0].Width == 422, "detail I4b: the compact view without the robot is 422 wide");
+            Click(w.Controls[0], 420, 30, 2);
+            Check(w.Height == 157 + ClaudeCardHeight + 16, "detail I4b: without the robot the right end opens the Claude card");
+        }
+
+        // I8b Claude と OpenAI のカードの「使用状況 ↗」
+        using (var w = Open(claude, openai))
+        {
+            var v = (PopoverView)w.Controls[0];
+            var opened = new List<string>();
+            v.UrlOpener = opened.Add;
+            Click(v, 100, 30, 2);
+            RenderAt(v, 96);
+            Click(v, 341, 91 + ClaudeCardHeight - 30);
+            Check(opened.SequenceEqual(["https://claude.ai/settings/usage"]) && w.Height == 157 + ClaudeCardHeight + 16, "detail I8b: the Claude usage link opens the Claude page and stays on the card");
+            RenderAt(v, 96);
+            Click(v, 200, 300);
+            RenderAt(v, 96);
+            Click(v, 341, 91 + 420 - 30);
+            Check(opened.SequenceEqual(["https://claude.ai/settings/usage", "https://platform.openai.com/usage"]), "detail I8b: the OpenAI usage link opens the OpenAI page");
+        }
+
+        // I8 「使用状況 ↗」
+        using (var w = Open(claude, robot))
+        {
+            var v = (PopoverView)w.Controls[0];
+            var opened = new List<string>();
+            v.UrlOpener = opened.Add;
+            Click(v, 460, 30, 2);
+            RenderAt(v, 96);
+            Click(v, 341, 447);
+            Check(opened.SequenceEqual(["https://aistudio.google.com/usage"]) && w.Height == 157 + RobotCardHeight + 16, "detail I8: the usage link opens the Google page and stays on the card");
+        }
+
+        // I9 「縮小表示」のボタンと右クリックのメニューは、出していたカードを覚えている
+        using (var w = Open(claude, robot))
+        {
+            var v = (PopoverView)w.Controls[0];
+            var compact = w.Size;
+            Click(v, 460, 30, 2);
+            RenderAt(v, 96);
+            Click(v, 240, 35);
+            Check(w.Size == compact, "detail I9: the compact button goes back to the compact size");
+            v.ToggleLayout();
+            Check(w.Height == 157 + RobotCardHeight + 16, "detail I9: toggling again shows the same card");
+        }
+
+        // I10 カードの中のダブルクリックは縮小表示へ戻る
+        using (var w = Open(claude, robot))
+        {
+            var v = w.Controls[0];
+            var compact = w.Size;
+            Click(v, 460, 30, 2);
+            Click(v, 200, 300, 2);
+            Check(w.Size == compact, "detail I10: a double click in the card goes back to the compact view");
+        }
+
+        // I11 合計の棒の色
+        Color RobotBar(ProviderSnapshot r, int x, int y)
+        {
+            using var w = Open(claude, r);
+            var v = w.Controls[0];
+            Click(v, 460, 30, 2);
+            return Pixel(v, x, y);
+        }
+        Check(RobotBar(MakeRobot(now, 50), 45, 219).ToArgb() == RobotAccentColor.ToArgb(), "detail I11: total bar at 50%");
+        Check(RobotBar(MakeRobot(now, 89.9), 45, 219).ToArgb() == RobotAccentColor.ToArgb(), "detail I11: total bar at 89.9%");
+        Check(RobotBar(MakeRobot(now, 90), 45, 219).ToArgb() == RobotErrorColor.ToArgb(), "detail I11: total bar at 90% is red");
+        Check(RobotBar(MakeRobot(now, geminiPercent: 95), 45, 296).ToArgb() == RobotAccentColor.ToArgb(), "detail I11b: part bar is never red");
+        var noNumber = RobotBar(MakeRobot(now, geminiPercent: null, geminiValue: "—"), 45, 296).ToArgb();
+        Check(noNumber != RobotAccentColor.ToArgb() && noNumber != RobotErrorColor.ToArgb(), "detail I11c: a part without a number has no bar");
+
+        // I12 3 枚。クリックのたびに高さと点が変わる
+        using (var w = Open(claude, openai, robot))
+        {
+            var v = w.Controls[0];
+            Click(v, 100, 30, 2);
+            var heights = new List<int> { w.Height };
+            // 点 i の中心は x = 192 + 14 * i + 3
+            Color Dot(int i, int cardHeight) => Pixel(v, 192 + 14 * i + 3, 91 + cardHeight + 8);
+            Check(Dot(0, ClaudeCardHeight).ToArgb() == ClaudeAccentColor.ToArgb() && Dot(1, ClaudeCardHeight).ToArgb() != OpenAIAccentColor.ToArgb() && Dot(2, ClaudeCardHeight).ToArgb() != OpenAIAccentColor.ToArgb(), "detail I12: three dots, the first is lit");
+            RenderAt(v, 96);
+            Click(v, 200, 300);
+            heights.Add(w.Height);
+            Check(Dot(1, 420).ToArgb() == OpenAIAccentColor.ToArgb() && Dot(0, 420).ToArgb() != ClaudeAccentColor.ToArgb() && Dot(2, 420).ToArgb() != OpenAIAccentColor.ToArgb(), "detail I12: the second dot is lit on the OpenAI card");
+            RenderAt(v, 96);
+            Click(v, 200, 300);
+            heights.Add(w.Height);
+            Check(Dot(2, RobotCardHeight).ToArgb() == RobotAccentColor.ToArgb() && Dot(1, RobotCardHeight).ToArgb() != OpenAIAccentColor.ToArgb(), "detail I12: the third dot is lit on the robot card");
+            RenderAt(v, 96);
+            Click(v, 200, 300);
+            heights.Add(w.Height);
+            Check(heights.SequenceEqual([157 + ClaudeCardHeight + 16, 593, 559, 157 + ClaudeCardHeight + 16]), "detail I12: the height changes with each click");
+
+            // I16 ロボットのカードを出している間に提供元が減ったら、残っている最後のカードを出す
+            RenderAt(v, 96);
+            Click(v, 200, 300);
+            RenderAt(v, 96);
+            Click(v, 200, 300);
+            Check(w.Height == 559, "detail I16: the robot card is on show");
+            w.SetSnapshots([claude, openai], "");
+            // 点が 2 つのとき、2 つ目の中心は x = 216
+            Check(w.Size == new Size(420, 593) && Pixel(v, 216, 91 + 420 + 8).ToArgb() == OpenAIAccentColor.ToArgb(), "detail I16: with the robot gone the last card left is shown");
+            w.SetSnapshots([claude], "");
+            Check(w.Size == new Size(420, 157 + ClaudeCardHeight), "detail I16: with one provider left its card is shown without dots");
+        }
+
+        // I17 縮小表示では、カードのある高さへポインタが行っても手の形にしない（窓を引きずっている間）
+        using (var w = Open(claude, robot))
+        {
+            var v = w.Controls[0];
+            RenderAt(v, 96);
+            move.Invoke(v, [new MouseEventArgs(MouseButtons.None, 0, 200, 300, 0)]);
+            Check(v.Cursor == Cursors.Default, "detail I17: no hand in the compact view");
+        }
     }
 
     // ---- E. 提供元の並び（TrayApplicationContext.BuildProviders） ----
@@ -250,7 +474,7 @@ internal static class Program
                 else File.WriteAllText(path, json);
                 var ids = "";
                 WithEnv([("CODEXBAR_CONFIG", path)], () =>
-                    ids = string.Join(", ", TrayApplicationContext.BuildProviders(new ConfigLocator(), http, new RobotUsageStore(null)).Select(p => p.Id)));
+                    ids = string.Join(", ", TrayApplicationContext.BuildProviders(new ConfigLocator(), http).Select(p => p.Id)));
                 return ids;
             }
             Check(Ids("""{"version":1,"providers":[{"id":"openai","enabled":false}]}""") == "claude, robot", "provider order: openai off leaves claude and robot");
@@ -263,228 +487,811 @@ internal static class Program
         }
     }
 
-    // ---- D. ロボットの提供元（RobotUsageProvider） ----
-    // Gemini は今月 150、今日 30、2 往復（トークン付き）
-    private static RobotUsageStore GeminiStore(double yen = 150, long? tokensIn = 1200000, long? tokensOut = 86000)
+    // ---- G. Google の請求（GcpBillingClient） ----
+    private const string TestClientEmail = "reader@test-proj.iam.gserviceaccount.com";
+    private const string TokenOk = """{"access_token":"test-access-token","expires_in":3599,"token_type":"Bearer"}""";
+
+    private static string BqRows(string a, string b, string c) =>
+        "{\"jobComplete\":true,\"rows\":[{\"f\":[" + a + "," + b + "," + c + "]}]}";
+
+    private static string BqOk(string month, string today, string currency) =>
+        BqRows("{\"v\":\"" + month + "\"}", "{\"v\":\"" + today + "\"}", "{\"v\":\"" + currency + "\"}");
+
+    // oauth2.googleapis.com と bigquery.googleapis.com の応答を分ける偽物。要求の URI・Authorization・本文を控える
+    private sealed class FakeGoogle : HttpMessageHandler
     {
-        var store = new RobotUsageStore(null);
-        store.Apply(Pk("A", 120), T0);
-        store.Apply(Pk("A", 135), T0);
-        store.Apply(Pk("A", yen, tokensIn: tokensIn, tokensOut: tokensOut), T0);
-        return store;
+        public readonly List<(Uri Uri, string? Authorization, string Body)> Requests = new();
+        public readonly List<(string Method, string? ContentType)> Sent = new();
+        public int TokenStatus = 200, QueryStatus = 200;
+        public string TokenBody = TokenOk;
+        public string QueryBody = BqOk("212.4", "38.5", "JPY");
+        public Exception? QueryThrows;
+        public CancellationTokenSource? CancelOnQuery;
+
+        public int Tokens => Requests.Count(r => r.Uri.Host == "oauth2.googleapis.com");
+        public int Queries => Requests.Count(r => r.Uri.Host == "bigquery.googleapis.com");
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var body = request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken);
+            Requests.Add((request.RequestUri!, request.Headers.Authorization?.ToString(), body));
+            Sent.Add((request.Method.Method, request.Content?.Headers.ContentType?.MediaType));
+            var isToken = request.RequestUri!.Host == "oauth2.googleapis.com";
+            if (!isToken && CancelOnQuery is not null)
+            {
+                CancelOnQuery.Cancel();
+                throw new OperationCanceledException("query cancelled", CancelOnQuery.Token);
+            }
+            if (!isToken && QueryThrows is not null) throw QueryThrows;
+            var status = isToken ? TokenStatus : QueryStatus;
+            return new HttpResponseMessage((System.Net.HttpStatusCode)status)
+            {
+                Content = new StringContent(isToken ? TokenBody : QueryBody, Encoding.UTF8, "application/json")
+            };
+        }
     }
 
-    private static string Req(FakeOpenAI fake, int i) => fake.Requests[i].Uri.Query;
+    // テスト用の鍵のファイル。RSA は使い捨て。公開鍵で署名を確かめる
+    private static string WriteKeyFile(string dir, RSA rsa, string name = "key.json")
+    {
+        var path = Path.Combine(dir, name);
+        File.WriteAllText(path, JsonSerializer.Serialize(new Dictionary<string, string>
+        {
+            ["client_email"] = TestClientEmail,
+            ["private_key"] = rsa.ExportPkcs8PrivateKeyPem()
+        }));
+        return path;
+    }
+
+    private static void WithTempDir(Action<string> body)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "aiusagetray-tests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try { body(dir); }
+        finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
+    }
+
+    // 例外の文を取り出す。例外が出なければ null
+    private static string? FetchError(FakeGoogle fake, GcpBillingSettings settings, DateTimeOffset? now = null)
+    {
+        using var http = new HttpClient(fake);
+        try
+        {
+            GcpBillingClient.FetchMonthCostAsync(http, settings, new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero), now ?? T0, default).GetAwaiter().GetResult();
+            return null;
+        }
+        catch (InvalidOperationException ex) { return ex.Message; }
+    }
+
+    private static GcpCostSummary Fetch(FakeGoogle fake, GcpBillingSettings settings)
+    {
+        using var http = new HttpClient(fake);
+        return GcpBillingClient.FetchMonthCostAsync(http, settings, new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero), T0, default).GetAwaiter().GetResult();
+    }
+
+    private static byte[] Base64UrlDecode(string text)
+    {
+        var s = text.Replace('-', '+').Replace('_', '/');
+        return Convert.FromBase64String(s.PadRight(s.Length + (4 - s.Length % 4) % 4, '='));
+    }
+
+    private static void GcpBillingChecks()
+    {
+        var envBoth = new[] { (GcpBillingClient.KeyFileEnv, (string?)@"C:\k.json"), (GcpBillingClient.TableEnv, (string?)"p.d.t") };
+        var noEnv = new[] { (GcpBillingClient.KeyFileEnv, (string?)null), (GcpBillingClient.TableEnv, (string?)null) };
+        var cfg = new ProviderConfig { Id = "robot", KeyFile = @"C:\c.json", BillingTable = "a.b.c" };
+
+        // G1〜G5 設定の読み方
+        WithEnv(envBoth, () => Check(GcpBillingClient.ResolveSettings(null) == new GcpBillingSettings(@"C:\k.json", "p.d.t"), "gcp G1: both environment variables give the settings"));
+        WithEnv([(GcpBillingClient.KeyFileEnv, @"C:\k.json"), (GcpBillingClient.TableEnv, null)], () =>
+            Check(GcpBillingClient.ResolveSettings(null) is null, "gcp G2: only a key file gives no settings"));
+        WithEnv(noEnv, () => Check(GcpBillingClient.ResolveSettings(cfg) == new GcpBillingSettings(@"C:\c.json", "a.b.c"), "gcp G3: the config is used without the environment"));
+        WithEnv(envBoth, () => Check(GcpBillingClient.ResolveSettings(cfg) == new GcpBillingSettings(@"C:\k.json", "p.d.t"), "gcp G4: the environment comes before the config"));
+        WithEnv([(GcpBillingClient.KeyFileEnv, @"  C:\k.json "), (GcpBillingClient.TableEnv, "  p.d.t\t")], () =>
+            Check(GcpBillingClient.ResolveSettings(null) == new GcpBillingSettings(@"C:\k.json", "p.d.t"), "gcp G5: surrounding spaces are dropped"));
+        WithEnv(noEnv, () => Check(GcpBillingClient.ResolveSettings(null) is null && GcpBillingClient.ResolveSettings(new ProviderConfig()) is null,
+            "gcp G2b: nothing anywhere gives no settings"));
+
+        // G6・G7 表の名前の形
+        Check(GcpBillingClient.IsValidTable("p.d.t") && GcpBillingClient.IsValidTable("my-proj.billing_export.gcp_billing_export_v1_0123AB_CDEF45_678901"), "gcp G6: valid table names");
+        foreach (var bad in new string?[] { "p.d", "p.d.t.x", "p..t", "p.d.t t", "p.d.t`", "p.d.t;", "", null })
+            Check(!GcpBillingClient.IsValidTable(bad), $"gcp G7: invalid table name '{bad ?? "null"}'");
+
+        WithTempDir(dir =>
+        {
+            using var rsa = RSA.Create(2048);
+            var keyPath = WriteKeyFile(dir, rsa);
+            var good = new GcpBillingSettings(keyPath, "my-proj.ds.tbl");
+
+            // G8 表の名前が違う
+            var fake = new FakeGoogle();
+            Check(FetchError(fake, good with { Table = "p.d" }) == "表の名前の形が違います" && fake.Requests.Count == 0, "gcp G8: a bad table name stops before any request");
+
+            // G9 鍵のファイルが無い
+            fake = new FakeGoogle();
+            Check(FetchError(fake, good with { KeyFilePath = Path.Combine(dir, "nothing.json") }) == "鍵のファイルが見つかりません" && fake.Requests.Count == 0, "gcp G9: a missing key file stops before any request");
+
+            // G10 鍵のファイルが読めない
+            var broken = Path.Combine(dir, "broken.json");
+            File.WriteAllText(broken, "{");
+            var shortKey = Path.Combine(dir, "short.json");
+            File.WriteAllText(shortKey, "{\"client_email\":\"" + TestClientEmail + "\",\"private_key\":\"x\"}");
+            var noEmail = Path.Combine(dir, "noemail.json");
+            File.WriteAllText(noEmail, "{\"private_key\":\"x\"}");
+            // 鍵は正しいが、client_email が空
+            var emptyEmail = Path.Combine(dir, "emptyemail.json");
+            File.WriteAllText(emptyEmail, File.ReadAllText(good.KeyFilePath).Replace(TestClientEmail, ""));
+            // 取り込めるが署名できない鍵（公開鍵だけ）
+            var publicOnly = Path.Combine(dir, "publiconly.json");
+            using (var other = RSA.Create(2048))
+                File.WriteAllText(publicOnly, JsonSerializer.Serialize(new Dictionary<string, string>
+                {
+                    ["client_email"] = TestClientEmail,
+                    ["private_key"] = other.ExportSubjectPublicKeyInfoPem()
+                }));
+            foreach (var path in new[] { broken, shortKey, noEmail, emptyEmail, publicOnly })
+            {
+                fake = new FakeGoogle();
+                Check(FetchError(fake, good with { KeyFilePath = path }) == "鍵のファイルを読めません" && fake.Requests.Count == 0, $"gcp G10: an unreadable key file ({Path.GetFileName(path)}) stops before any request");
+            }
+
+            // G11 通信の中身
+            fake = new FakeGoogle();
+            Fetch(fake, good);
+            Check(fake.Requests.Count == 2, "gcp G11: two requests");
+            var (tokenUri, _, tokenBody) = fake.Requests[0];
+            Check(tokenUri.ToString() == "https://oauth2.googleapis.com/token", "gcp G11: the token request goes to the fixed address");
+            var form = System.Web.HttpUtility.ParseQueryString(tokenBody);
+            Check(form["grant_type"] == "urn:ietf:params:oauth:grant-type:jwt-bearer", "gcp G11: grant_type");
+            var parts = (form["assertion"] ?? "").Split('.');
+            Check(parts.Length == 3, "gcp G11: the assertion has three parts");
+            using var header = JsonDocument.Parse(Base64UrlDecode(parts[0]));
+            Check(header.RootElement.GetProperty("alg").GetString() == "RS256" && header.RootElement.GetProperty("typ").GetString() == "JWT", "gcp G11: the JWT header");
+            using var claims = JsonDocument.Parse(Base64UrlDecode(parts[1]));
+            var c = claims.RootElement;
+            Check(c.GetProperty("iss").GetString() == TestClientEmail, "gcp G11: iss is the client email");
+            Check(c.GetProperty("scope").GetString() == "https://www.googleapis.com/auth/bigquery", "gcp G11: scope");
+            Check(c.GetProperty("aud").GetString() == "https://oauth2.googleapis.com/token", "gcp G11: aud");
+            Check(c.GetProperty("iat").GetInt64() == 1797987600 && c.GetProperty("exp").GetInt64() == 1797991200, "gcp G11: iat is now and exp is an hour later");
+            Check(rsa.VerifyData(Encoding.ASCII.GetBytes(parts[0] + "." + parts[1]), Base64UrlDecode(parts[2]), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1),
+                "gcp G11: the signature verifies with the public key");
+            Check(!parts[0].Contains('=') && !parts[1].Contains('=') && !parts[2].Contains('=') && !parts[2].Contains('+') && !parts[2].Contains('/'), "gcp G11: base64url without padding");
+            var (queryUri, queryAuth, queryBody) = fake.Requests[1];
+            Check(queryUri.ToString() == "https://bigquery.googleapis.com/bigquery/v2/projects/my-proj/queries", "gcp G11: the query goes to the project of the table");
+            Check(queryAuth == "Bearer test-access-token", "gcp G11: the query carries the access token");
+            using var q = JsonDocument.Parse(queryBody);
+            var qr = q.RootElement;
+            Check(!qr.GetProperty("useLegacySql").GetBoolean() && qr.GetProperty("parameterMode").GetString() == "NAMED" && qr.GetProperty("timeoutMs").GetInt32() == 15000, "gcp G11: query options");
+            var sql = qr.GetProperty("query").GetString()!;
+            Check(sql.Contains("`my-proj.ds.tbl`") && sql.Contains("usage_start_time >= @month") && sql.Contains("'%gemini%'") && sql.Contains("'%generative language%'"), "gcp G11: the query text");
+            var ps = qr.GetProperty("queryParameters").EnumerateArray().ToDictionary(p => p.GetProperty("name").GetString()!, p => p.GetProperty("parameterValue").GetProperty("value").GetString());
+            Check(ps["month"] == "2026-12-01 00:00:00+00:00" && ps["today"] == "2026-12-23 00:00:00+00:00", "gcp G11: month and today parameters are in UTC");
+
+            // G12〜G14 応答の読み方
+            var got = Fetch(new FakeGoogle(), good);
+            Check(got.MonthCost == 212.4m && got.TodayCost == 38.5m && got.Currency == "JPY", "gcp G12: month, today and currency");
+            got = Fetch(new FakeGoogle { QueryBody = BqRows("{\"v\":null}", "{\"v\":null}", "{\"v\":null}") }, good);
+            Check(got.MonthCost == 0m && got.TodayCost == 0m && got.Currency == "", "gcp G13: null values are zero");
+            got = Fetch(new FakeGoogle { QueryBody = "{\"jobComplete\":true}" }, good);
+            Check(got.MonthCost == 0m && got.TodayCost == 0m && got.Currency == "", "gcp G13: no rows is zero");
+            got = Fetch(new FakeGoogle { QueryBody = BqOk("1.5E-05", "0", "USD") }, good);
+            Check(got.MonthCost == 0.000015m && got.Currency == "USD", "gcp G14: an exponent form is read");
+
+            // G15〜G17 問い合わせの失敗
+            Check(FetchError(new FakeGoogle { QueryBody = "{\"jobComplete\":false}" }, good) == "問い合わせが時間内に終わりません", "gcp G15: an unfinished job");
+            Check(FetchError(new FakeGoogle { QueryStatus = 403, QueryBody = "{\"error\":{\"message\":\"Access Denied: no permission\"}}" }, good) == "HTTP 403: Access Denied: no permission", "gcp G16: the error message is shown");
+            Check(FetchError(new FakeGoogle { QueryStatus = 500, QueryBody = "{}" }, good)!.StartsWith("HTTP 500"), "gcp G17: an error without a message");
+
+            // G18 トークンの口の失敗。鍵も assertion も文に出さない
+            fake = new FakeGoogle { TokenStatus = 400, TokenBody = "{\"error\":\"invalid_grant\"}" };
+            var error = FetchError(fake, good)!;
+            var assertion = System.Web.HttpUtility.ParseQueryString(fake.Requests[0].Body)["assertion"]!;
+            Check(error.StartsWith("HTTP 400") && fake.Queries == 0, "gcp G18: a token failure stops before the query");
+            Check(!error.Contains(assertion) && !error.Contains("PRIVATE KEY") && !error.Contains(parts[2]), "gcp G18: the message has no assertion and no key");
+
+            // G19 トークンが無い
+            var noToken = new FakeGoogle { TokenBody = "{}" };
+            Check(FetchError(noToken, good) == "トークンを受け取れません" && noToken.Queries == 0, "gcp G19: no access token in the response");
+            foreach (var body in new[] { "{\"access_token\":\"\"}", "{\"access_token\":123}", "not json" })
+            {
+                noToken = new FakeGoogle { TokenBody = body };
+                Check(FetchError(noToken, good) == "トークンを受け取れません" && noToken.Queries == 0, $"gcp G19: a token response of '{body}' is refused");
+            }
+
+            // G20 要求の形（メソッド・本文の種類・問い合わせの文・引数の型）
+            fake = new FakeGoogle();
+            Fetch(fake, good);
+            Check(fake.Sent[0] == ("POST", "application/x-www-form-urlencoded") && fake.Sent[1] == ("POST", "application/json"), "gcp G20: both requests are POST with the right content type");
+            using (var sentQuery = JsonDocument.Parse(fake.Requests[1].Body))
+            {
+                Check(sentQuery.RootElement.GetProperty("query").GetString() ==
+                      "SELECT IFNULL(SUM(cost), 0) AS month_cost, IFNULL(SUM(IF(usage_start_time >= @today, cost, 0)), 0) AS today_cost, ANY_VALUE(currency) AS currency "
+                      + "FROM `my-proj.ds.tbl` WHERE usage_start_time >= @month "
+                      + "AND (LOWER(service.description) LIKE '%gemini%' OR LOWER(service.description) LIKE '%generative language%')",
+                    "gcp G20: the whole query text");
+                Check(sentQuery.RootElement.GetProperty("maxResults").GetInt32() == 1, "gcp G20: one row is asked for");
+                Check(sentQuery.RootElement.GetProperty("queryParameters").EnumerateArray().All(p => p.GetProperty("parameterType").GetProperty("type").GetString() == "TIMESTAMP")
+                      && sentQuery.RootElement.GetProperty("queryParameters").GetArrayLength() == 2, "gcp G20: two TIMESTAMP parameters");
+            }
+
+            // G20b 鍵のファイルに別の token_uri があっても、送り先は変えない
+            var otherUri = Path.Combine(dir, "otheruri.json");
+            File.WriteAllText(otherUri, File.ReadAllText(good.KeyFilePath).TrimEnd('}') + ",\"token_uri\":\"https://example.invalid/token\"}");
+            fake = new FakeGoogle();
+            Fetch(fake, good with { KeyFilePath = otherUri });
+            using (var sentClaims = JsonDocument.Parse(Base64UrlDecode(System.Web.HttpUtility.ParseQueryString(fake.Requests[0].Body)["assertion"]!.Split('.')[1])))
+                Check(fake.Requests[0].Uri.ToString() == "https://oauth2.googleapis.com/token" && sentClaims.RootElement.GetProperty("aud").GetString() == "https://oauth2.googleapis.com/token",
+                    "gcp G20b: a token_uri in the key file is not used");
+
+            // G21 月の初めと今日は、時差つきの時刻でも UTC で送る
+            fake = new FakeGoogle();
+            using (var http = new HttpClient(fake))
+                GcpBillingClient.FetchMonthCostAsync(http, good, new DateTimeOffset(2026, 12, 1, 9, 0, 0, TimeSpan.FromHours(9)),
+                    new DateTimeOffset(2026, 12, 23, 5, 0, 0, TimeSpan.FromHours(9)), default).GetAwaiter().GetResult();
+            using (var sentQuery = JsonDocument.Parse(fake.Requests[1].Body))
+            {
+                var sentParams = sentQuery.RootElement.GetProperty("queryParameters").EnumerateArray().ToDictionary(p => p.GetProperty("name").GetString()!, p => p.GetProperty("parameterValue").GetProperty("value").GetString());
+                Check(sentParams["month"] == "2026-12-01 00:00:00+00:00" && sentParams["today"] == "2026-12-22 00:00:00+00:00", "gcp G21: an offset time is sent as the UTC month start and the UTC day");
+            }
+
+            // G22 失敗の文。本文に message が無い・空・JSON でないときは、状態と理由だけ
+            Check(FetchError(new FakeGoogle { QueryStatus = 500, QueryBody = "{}" }, good) == "HTTP 500 Internal Server Error", "gcp G22: a query error without a message");
+            Check(FetchError(new FakeGoogle { QueryStatus = 403, QueryBody = "{\"error\":{\"message\":\"\"}}" }, good) == "HTTP 403 Forbidden", "gcp G22: a query error with an empty message");
+            Check(FetchError(new FakeGoogle { QueryStatus = 502, QueryBody = "<html>bad gateway</html>" }, good) == "HTTP 502 Bad Gateway", "gcp G22: a query error that is not JSON");
+            Check(FetchError(new FakeGoogle { TokenStatus = 401, TokenBody = "{\"error\":\"invalid_client\"}" }, good) == "HTTP 401 Unauthorized", "gcp G22: a token error shows the status and the reason only");
+
+            // G23 列が足りない行でも読む
+            got = Fetch(new FakeGoogle { QueryBody = "{\"jobComplete\":true,\"rows\":[{\"f\":[{\"v\":\"12.5\"},{\"v\":\"1.5\"}]}]}" }, good);
+            Check(got.MonthCost == 12.5m && got.TodayCost == 1.5m && got.Currency == "", "gcp G23: a row without the currency cell");
+
+            // G24 小数点が「,」の地域の設定でも、額は同じに読む
+            var culture = System.Globalization.CultureInfo.CurrentCulture;
+            try
+            {
+                System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("de-DE");
+                got = Fetch(new FakeGoogle { QueryBody = BqOk("1234.5", "0.25", "JPY") }, good);
+                Check(got.MonthCost == 1234.5m && got.TodayCost == 0.25m, "gcp G24: amounts are read the same under a comma-decimal culture");
+            }
+            finally { System.Globalization.CultureInfo.CurrentCulture = culture; }
+
+            // G25 鍵が空の鍵のファイル
+            var emptyKey = Path.Combine(dir, "emptykey.json");
+            File.WriteAllText(emptyKey, "{\"client_email\":\"" + TestClientEmail + "\",\"private_key\":\"\"}");
+            fake = new FakeGoogle();
+            Check(FetchError(fake, good with { KeyFilePath = emptyKey }) == "鍵のファイルを読めません" && fake.Requests.Count == 0, "gcp G25: an empty private key stops before any request");
+        });
+
+        // G26 設定の名前と、空白だけの環境変数
+        Check(GcpBillingClient.KeyFileEnv == "AIUSAGETRAY_GCP_KEY_FILE" && GcpBillingClient.TableEnv == "AIUSAGETRAY_GCP_BILLING_TABLE", "gcp G26: the environment variable names are the documented ones");
+        WithEnv([("AIUSAGETRAY_GCP_KEY_FILE", "  "), ("AIUSAGETRAY_GCP_BILLING_TABLE", "\t")], () =>
+            Check(GcpBillingClient.ResolveSettings(cfg) == new GcpBillingSettings(@"C:\c.json", "a.b.c"), "gcp G26: blank environment variables fall back to the config"));
+
+        // G27 表の名前に使える字の端
+        Check(GcpBillingClient.IsValidTable("az.AZ.09") && GcpBillingClient.IsValidTable("a_-.z_-.0_-"), "gcp G27: the first and last letters and digits are allowed");
+        foreach (var bad in new[] { "p.d.t{", "p.d.t:", "p.d.t@", "p.d.t/", "p.d.t[", "p.d.t\u3042", "p.d.t\uFF21" })
+            Check(!GcpBillingClient.IsValidTable(bad), $"gcp G27: the character next to the allowed range is refused ('{bad}')");
+    }
+
+    // ---- H. ロボットの提供元（RobotUsageProvider） ----
+    // OpenAI と Google の偽物を、host で振り分ける 1 つの handler
+    private sealed class Both : HttpMessageHandler
+    {
+        public readonly FakeOpenAI OpenAI = new();
+        public readonly FakeGoogle Google = new();
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var host = request.RequestUri!.Host;
+            HttpMessageHandler target = host is "oauth2.googleapis.com" or "bigquery.googleapis.com" ? Google : OpenAI;
+            return new HttpMessageInvoker(target, false).SendAsync(request, cancellationToken);
+        }
+    }
+
+    // 一時フォルダの設定ファイルと鍵のファイル。robot に keyFile・billingTable を書く（gemini が false なら書かない）
+    private sealed class RobotEnv(string dir, string? openAiKey, bool gemini)
+    {
+        public string ConfigPath { get; } = Path.Combine(dir, "config.json");
+        public string KeyPath { get; set; } = "";
+        public bool Gemini { get; set; } = gemini;
+        public ConfigLocator Locator => new();
+
+        public void Write(string table = "my-proj.ds.tbl")
+        {
+            var robot = new Dictionary<string, object?> { ["id"] = "robot", ["enabled"] = true };
+            if (Gemini)
+            {
+                robot["keyFile"] = KeyPath;
+                robot["billingTable"] = table;
+            }
+            var openai = new Dictionary<string, object?> { ["id"] = "openai", ["enabled"] = false, ["apiKey"] = openAiKey };
+            File.WriteAllText(ConfigPath, JsonSerializer.Serialize(new Dictionary<string, object?>
+            {
+                ["version"] = 1,
+                ["providers"] = new[] { openai, robot }
+            }));
+        }
+    }
+
+    private static void WithRobotConfig(string? openAiKey, bool gemini, Action<RobotEnv> body, string? projectId = null)
+    {
+        WithTempDir(dir =>
+        {
+            using var rsa = RSA.Create(2048);
+            var env = new RobotEnv(dir, openAiKey, gemini) { KeyPath = WriteKeyFile(dir, rsa) };
+            env.Write();
+            WithEnv([("CODEXBAR_CONFIG", env.ConfigPath), ("OPENAI_ADMIN_KEY", null), ("OPENAI_PROJECT_ID", projectId),
+                     (GcpBillingClient.KeyFileEnv, null), (GcpBillingClient.TableEnv, null)], () => body(env));
+        });
+    }
+
+    private static ProviderSnapshot FetchRobot(RobotEnv env, HttpClient http, Func<DateTimeOffset>? clock = null) =>
+        new RobotUsageProvider(env.Locator, http, clock ?? (() => T0)).FetchAsync(default).GetAwaiter().GetResult();
 
     private static void RobotProviderChecks()
     {
         const string Dot = "  ·  ";
-        // D1 両方ある
-        WithOpenAIConfig("test-admin-key", locator =>
+        // H1 両方ある
+        WithRobotConfig("test-admin-key", true, env =>
         {
-            var fake = new FakeOpenAI();
-            using var http = new HttpClient(fake);
-            var store = GeminiStore();
-            var provider = new RobotUsageProvider(locator, http, store, () => T0);
+            var net = new Both { Google = { QueryBody = BqOk("150", "38", "JPY") } };
+            using var http = new HttpClient(net);
+            var provider = new RobotUsageProvider(env.Locator, http, () => T0);
             var s = provider.FetchAsync(default).GetAwaiter().GetResult();
-            Check(s.Status == ProviderStatus.Available && s.ProviderId == "robot" && s.DisplayName == "ロボット" && s.Plan == "概算", "robot provider D1: status, id, name and plan");
-            Check(s.Summary == "今月 ¥212 / 上限 ¥3,000", "robot provider D1: summary");
-            Check(s.Details == "ロボット 今月 ¥212（概算）" + Dot + "Gemini ¥150" + Dot + "GPT ¥62" + Dot + "今日 ¥47（2往復）", "robot provider D1: details");
-            Check(s.Windows.Count == 3, "robot provider D1: three windows");
+            Check(s.Status == ProviderStatus.Available && s.ProviderId == "robot" && s.DisplayName == "ロボット" && s.Plan == "概算", "robot provider H1: status, id, name and plan");
+            Check(s.RefreshedAt == T0, "robot provider H1: the snapshot carries the time of the fetch");
+            Check(s.Summary == "今月 ¥212 / 上限 ¥3,000", "robot provider H1: summary");
+            Check(s.Details == "ロボット 今月 ¥212（概算）" + Dot + "Gemini ¥150" + Dot + "GPT ¥62" + Dot + "今日 ¥55", "robot provider H1: details");
+            Check(s.Windows.Count == 3, "robot provider H1: three windows");
             var w0 = s.Windows[0];
-            Check(w0.Name == "今月の合計" && w0.Value == "¥212" && w0.Kind == "robot-total" && Near(w0.UsedPercent!.Value, 7.05, 0.001), "robot provider D1: total window");
-            Check(w0.Summary == "今日 ¥47 · 2 往復\u3000／\u3000上限まで ¥2,788", "robot provider D1: total window summary");
+            Check(w0.Name == "今月の合計" && w0.Value == "¥212" && w0.Kind == WindowKind.RobotTotal && Near(w0.UsedPercent!.Value, 7.05, 0.001), "robot provider H1: total window");
+            Check(w0.Summary == "今日 ¥55\u3000／\u3000上限まで ¥2,788", "robot provider H1: total window summary");
             var w1 = s.Windows[1];
-            Check(w1.Name == "Gemini（CoreS3）" && w1.Value == "¥150" && w1.Kind == "robot-part" && Near(w1.UsedPercent!.Value, 70.92, 0.01), "robot provider D1: Gemini window");
-            Check(w1.Summary == "機体が数えたトークン × 単価 · 入力 1.2M ／ 出力 86K", "robot provider D1: Gemini window summary");
+            Check(w1.Name == "Gemini（Google）" && w1.Value == "¥150" && w1.Kind == WindowKind.RobotPart && Near(w1.UsedPercent!.Value, 70.92, 0.01), "robot provider H1: Gemini window");
+            Check(w1.Summary == "Google の請求（半日〜1 日遅れ）", "robot provider H1: Gemini window summary");
             var w2 = s.Windows[2];
-            Check(w2.Name == "GPT（OpenAI）" && w2.Value == "¥62" && w2.Kind == "robot-part" && Near(w2.UsedPercent!.Value, 29.08, 0.01), "robot provider D1: GPT window");
-            Check(w2.Summary == "OpenAI の請求 $0.41 × 150 円 · 入力 310K ／ 出力 22K", "robot provider D1: GPT window summary");
-            Check(fake.Requests.Count == 2 && fake.Requests.All(r => r.Authorization == "Bearer test-admin-key") && fake.Requests.All(r => r.Uri.Query.Contains("start_time=1796083200")),
-                "robot provider D1: two requests with the key and the start of the month");
-            // D8 通信しない更新
-            store.Apply(Pk("A", 165), T0);
+            Check(w2.Name == "GPT（OpenAI）" && w2.Value == "¥62" && w2.Kind == WindowKind.RobotPart && Near(w2.UsedPercent!.Value, 29.08, 0.01), "robot provider H1: GPT window");
+            Check(w2.Summary == "OpenAI の請求 $0.41 × 150 円 · 入力 310K ／ 出力 22K", "robot provider H1: GPT window summary");
+            Check(net.OpenAI.Requests.Count == 2 && net.OpenAI.Requests.All(r => r.Authorization == "Bearer test-admin-key") && net.OpenAI.Requests.All(r => r.Uri.Query.Contains("start_time=1796083200")),
+                "robot provider H1: two OpenAI requests with the key and the start of the month");
+            // 通信しない更新
             var again = provider.Current(T0);
-            Check(again.Summary == "今月 ¥227 / 上限 ¥3,000" && fake.Requests.Count == 2, "robot provider D8: Current does not call OpenAI");
+            Check(again.Summary == "今月 ¥212 / 上限 ¥3,000" && net.OpenAI.Requests.Count == 2 && net.Google.Requests.Count == 2, "robot provider H1: Current does not call anyone");
+            using var sent = JsonDocument.Parse(net.Google.Requests[1].Body);
+            Check(sent.RootElement.GetProperty("queryParameters").EnumerateArray().Any(p => p.GetProperty("name").GetString() == "month"
+                      && p.GetProperty("parameterValue").GetProperty("value").GetString() == "2026-12-01 00:00:00+00:00"), "robot provider H1: the Google query starts at the UTC month start");
         });
 
-        // D2 鍵が無い
-        WithOpenAIConfig(null, locator =>
+        // H2 Gemini が USD、OpenAI の鍵なし
+        WithRobotConfig(null, true, env =>
         {
-            var fake = new FakeOpenAI();
-            using var http = new HttpClient(fake);
-            var s = new RobotUsageProvider(locator, http, GeminiStore(), () => T0).FetchAsync(default).GetAwaiter().GetResult();
-            Check(fake.Requests.Count == 0 && s.Status == ProviderStatus.Available, "robot provider D2: no key means no request");
-            Check(s.Summary == "今月 ¥150 / 上限 ¥3,000", "robot provider D2: summary");
-            Check(s.Details == "ロボット 今月 ¥150（概算）" + Dot + "Gemini ¥150" + Dot + "GPT 未設定" + Dot + "今日 ¥30（2往復）", "robot provider D2: details");
-            Check(Near(s.Windows[1].UsedPercent!.Value, 100) && s.Windows[2].Value == "—" && s.Windows[2].UsedPercent is null
-                  && s.Windows[2].Summary == "管理用の鍵（OPENAI_ADMIN_KEY）が未設定", "robot provider D2: GPT window is not configured");
-            Check(s.Windows[0].Summary == "今日 ¥30 · 2 往復\u3000／\u3000上限まで ¥2,850", "robot provider D2: total window summary");
+            var net = new Both { Google = { QueryBody = BqOk("1.00", "0.10", "USD") } };
+            using var http = new HttpClient(net);
+            var s = FetchRobot(env, http);
+            Check(s.Windows[1].Value == "¥150" && s.Windows[1].Summary == "Google の請求 $1.00 × 150 円（半日〜1 日遅れ）", "robot provider H2: a USD amount is converted at 150 yen");
+            Check(s.Windows[0].Summary == "今日 ¥15\u3000／\u3000上限まで ¥2,850", "robot provider H2: total window summary");
+            Check(s.Windows[2].Value == "—" && s.Windows[2].UsedPercent is null && s.Windows[2].Summary == "管理用の鍵（OPENAI_ADMIN_KEY）が未設定" && net.OpenAI.Requests.Count == 0,
+                "robot provider H2: GPT is not configured and not called");
+            Check(s.Details == "ロボット 今月 ¥150（概算）" + Dot + "Gemini ¥150" + Dot + "GPT 未設定" + Dot + "今日 ¥15", "robot provider H2: details");
         });
 
-        // D3 機体の数字が無い
-        WithOpenAIConfig("test-admin-key", locator =>
+        // H3 Gemini の設定なし
+        WithRobotConfig("test-admin-key", false, env =>
         {
-            using var http = new HttpClient(new FakeOpenAI());
-            var s = new RobotUsageProvider(locator, http, new RobotUsageStore(null), () => T0).FetchAsync(default).GetAwaiter().GetResult();
-            Check(s.Status == ProviderStatus.Available && s.Summary == "今月 ¥62 / 上限 ¥3,000", "robot provider D3: GPT only summary");
-            Check(s.Details == "ロボット 今月 ¥62（概算）" + Dot + "Gemini 未受信" + Dot + "GPT ¥62" + Dot + "今日 ¥17", "robot provider D3: details");
-            Check(s.Windows[0].Summary == "今日 ¥17\u3000／\u3000上限まで ¥2,938", "robot provider D3: total window summary");
-            Check(s.Windows[1].Value == "—" && s.Windows[1].UsedPercent is null && s.Windows[1].Summary == "機体からの数字をまだ受け取っていません" && Near(s.Windows[2].UsedPercent!.Value, 100),
-                "robot provider D3: Gemini window is not received");
+            var net = new Both();
+            using var http = new HttpClient(net);
+            var s = FetchRobot(env, http);
+            Check(s.Status == ProviderStatus.Available && s.Summary == "今月 ¥62 / 上限 ¥3,000", "robot provider H3: GPT only summary");
+            Check(s.Windows[1].Value == "—" && s.Windows[1].UsedPercent is null && s.Windows[1].Summary == "請求の書き出し（BigQuery）が未設定", "robot provider H3: Gemini window is not configured");
+            Check(Near(s.Windows[2].UsedPercent!.Value, 100) && net.Google.Requests.Count == 0, "robot provider H3: no request goes to Google");
+            Check(s.Details == "ロボット 今月 ¥62（概算）" + Dot + "Gemini 未設定" + Dot + "GPT ¥62" + Dot + "今日 ¥17", "robot provider H3: details");
         });
 
-        // D4 どちらも無い
-        WithOpenAIConfig(null, locator =>
+        // H4 どちらも設定なし
+        WithRobotConfig(null, false, env =>
         {
-            var fake = new FakeOpenAI();
-            using var http = new HttpClient(fake);
-            var s = new RobotUsageProvider(locator, http, new RobotUsageStore(null), () => T0).FetchAsync(default).GetAwaiter().GetResult();
-            Check(s.Status == ProviderStatus.Unavailable && s.Summary == "機体の数字も OpenAI の鍵もありません" && s.Windows.Count == 0 && fake.Requests.Count == 0, "robot provider D4: nothing to show");
+            var net = new Both();
+            using var http = new HttpClient(net);
+            var s = FetchRobot(env, http);
+            Check(s.Status == ProviderStatus.Unavailable && s.Summary == "Google の請求の設定も OpenAI の鍵もありません" && s.Details == "" && s.Windows.Count == 0
+                  && net.OpenAI.Requests.Count == 0 && net.Google.Requests.Count == 0, "robot provider H4: nothing to show");
+            Check(s.Plan == "概算", "robot provider H4: the plan label stays");
+            // 時計を渡さなければ、いまの時刻を使う
+            var before = DateTimeOffset.Now;
+            var real = new RobotUsageProvider(env.Locator, http).FetchAsync(default).GetAwaiter().GetResult();
+            Check(real.RefreshedAt >= before && real.RefreshedAt <= DateTimeOffset.Now, "robot provider H4: without a clock the current time is used");
         });
 
-        // D5 額が 401
-        WithOpenAIConfig("test-admin-key", locator =>
+        // H5 Google の問い合わせが 403
+        WithRobotConfig("test-admin-key", true, env =>
         {
-            using var http = new HttpClient(new FakeOpenAI { CostsStatus = 401 });
-            var s = new RobotUsageProvider(locator, http, GeminiStore(), () => T0).FetchAsync(default).GetAwaiter().GetResult();
-            Check(s.Status == ProviderStatus.Warning && s.Summary == "今月 ¥150 / 上限 ¥3,000" && s.Windows[2].Value == "—", "robot provider D5: costs failure is a warning");
-            Check(s.Windows[2].Summary.StartsWith("OpenAI の取得に失敗: ") && !s.Windows[2].Summary.Contains("test-admin-key"), "robot provider D5: failure text has no key");
-            Check(s.Details == "ロボット 今月 ¥150（概算）" + Dot + "Gemini ¥150" + Dot + "GPT 取得失敗" + Dot + "今日 ¥30（2往復）", "robot provider D5: details");
+            var net = new Both { Google = { QueryStatus = 403, QueryBody = "{\"error\":{\"message\":\"Access Denied: no permission\"}}" } };
+            using var http = new HttpClient(net);
+            var s = FetchRobot(env, http);
+            Check(s.Status == ProviderStatus.Warning && s.Summary == "今月 ¥62 / 上限 ¥3,000" && s.Windows[1].Value == "—", "robot provider H5: a Google failure is a warning");
+            Check(s.Windows[1].Summary == "Google の取得に失敗: HTTP 403: Access Denied: no permission", "robot provider H5: the Google failure text");
+            Check(s.Details == "ロボット 今月 ¥62（概算）" + Dot + "Gemini 取得失敗" + Dot + "GPT ¥62" + Dot + "今日 ¥17", "robot provider H5: details name the failure");
         });
 
-        // D6 トークンだけ 500
-        WithOpenAIConfig("test-admin-key", locator =>
+        // H6 OpenAI の額が 401
+        WithRobotConfig("test-admin-key", true, env =>
         {
-            using var http = new HttpClient(new FakeOpenAI { UsageStatus = 500 });
-            var s = new RobotUsageProvider(locator, http, GeminiStore(), () => T0).FetchAsync(default).GetAwaiter().GetResult();
-            Check(s.Status == ProviderStatus.Available && s.Windows[2].Value == "¥62" && s.Windows[2].Summary == "OpenAI の請求 $0.41 × 150 円", "robot provider D6: token failure keeps the cost");
+            var net = new Both { OpenAI = { CostsStatus = 401 }, Google = { QueryBody = BqOk("150", "0", "JPY") } };
+            using var http = new HttpClient(net);
+            var s = FetchRobot(env, http);
+            Check(s.Status == ProviderStatus.Warning && s.Summary == "今月 ¥150 / 上限 ¥3,000" && Near(s.Windows[1].UsedPercent!.Value, 100), "robot provider H6: an OpenAI failure keeps Gemini");
+            Check(s.Windows[2].Value == "—" && s.Windows[2].Summary.StartsWith("OpenAI の取得に失敗: ") && !s.Windows[2].Summary.Contains("test-admin-key"), "robot provider H6: failure text has no key");
+            Check(s.Details == "ロボット 今月 ¥150（概算）" + Dot + "Gemini ¥150" + Dot + "GPT 取得失敗" + Dot + "今日 ¥0", "robot provider H6: details name the failure");
         });
 
-        // D7 上限の境目
-        foreach (var (yen, percent, tail) in new[] { (2999.0, 99.9667, "上限まで ¥1"), (3000.0, 100.0, "上限まで ¥0"), (3100.0, 103.3333, "上限を ¥100 超過") })
-            WithOpenAIConfig(null, locator =>
+        // H7 通貨が未対応
+        WithRobotConfig(null, true, env =>
+        {
+            var net = new Both { Google = { QueryBody = BqOk("10", "1", "EUR") } };
+            using var http = new HttpClient(net);
+            var s = FetchRobot(env, http);
+            Check(s.Status == ProviderStatus.Warning && s.Windows[1].Summary == "Google の取得に失敗: 通貨 EUR は未対応" && s.Windows[1].Value == "—", "robot provider H7: an unsupported currency fails");
+        });
+
+        // H8 まだ取っていない
+        WithRobotConfig("test-admin-key", true, env =>
+        {
+            var net = new Both();
+            using var http = new HttpClient(net);
+            var s = new RobotUsageProvider(env.Locator, http, () => T0).Current(T0);
+            Check(s.Status == ProviderStatus.Pending && s.Summary == "確認中" && s.Windows.Count == 0 && net.OpenAI.Requests.Count == 0 && net.Google.Requests.Count == 0, "robot provider H8: before the first fetch it is pending");
+            Check(s.Plan == "概算" && s.Details == "", "robot provider H8: the plan label stays and there are no details");
+        });
+
+        // H9 Gemini は 30 分に 1 回、OpenAI は毎回
+        WithRobotConfig("test-admin-key", true, env =>
+        {
+            var net = new Both();
+            using var http = new HttpClient(net);
+            var clock = T0;
+            var provider = new RobotUsageProvider(env.Locator, http, () => clock);
+            provider.FetchAsync(default).GetAwaiter().GetResult();
+            Check(net.Google.Requests.Count == 2, "robot provider H9: the first fetch calls Google");
+            provider.FetchAsync(default).GetAwaiter().GetResult();
+            Check(net.Google.Requests.Count == 2 && net.OpenAI.Requests.Count == 4, "robot provider H9: a second fetch at the same instant does not call Google");
+            clock = T0.AddMinutes(29).AddSeconds(59);
+            provider.FetchAsync(default).GetAwaiter().GetResult();
+            Check(net.Google.Requests.Count == 2 && net.OpenAI.Requests.Count == 6, "robot provider H9: under 30 minutes Google is not called but OpenAI is");
+            clock = T0.AddMinutes(30);
+            provider.FetchAsync(default).GetAwaiter().GetResult();
+            Check(net.Google.Requests.Count == 4 && net.OpenAI.Requests.Count == 8, "robot provider H9: at 30 minutes Google is called again");
+        });
+
+        // H10 失敗は覚えない。1 分後に取り直す
+        WithRobotConfig(null, true, env =>
+        {
+            var net = new Both { Google = { QueryStatus = 403, QueryBody = "{\"error\":{\"message\":\"Access Denied: no permission\"}}" } };
+            using var http = new HttpClient(net);
+            var clock = T0;
+            var provider = new RobotUsageProvider(env.Locator, http, () => clock);
+            provider.FetchAsync(default).GetAwaiter().GetResult();
+            net.Google.QueryStatus = 200;
+            net.Google.QueryBody = BqOk("150", "0", "JPY");
+            clock = T0.AddMinutes(1);
+            var s = provider.FetchAsync(default).GetAwaiter().GetResult();
+            Check(net.Google.Requests.Count == 4 && s.Windows[1].Value == "¥150", "robot provider H10: a failed Google fetch is retried at the next fetch");
+        });
+
+        // H11 時計が戻ったら取り直す
+        WithRobotConfig(null, true, env =>
+        {
+            var net = new Both();
+            using var http = new HttpClient(net);
+            var clock = T0.AddHours(1);
+            var provider = new RobotUsageProvider(env.Locator, http, () => clock);
+            provider.FetchAsync(default).GetAwaiter().GetResult();
+            clock = T0;
+            provider.FetchAsync(default).GetAwaiter().GetResult();
+            Check(net.Google.Requests.Count == 4, "robot provider H11: a clock that went back refetches");
+        });
+
+        // H12 Google への要求の途中の取り消しは外へ出す
+        WithRobotConfig(null, true, env =>
+        {
+            using var cts = new CancellationTokenSource();
+            var net = new Both { Google = { CancelOnQuery = cts } };
+            using var http = new HttpClient(net);
+            var threw = false;
+            try { new RobotUsageProvider(env.Locator, http, () => T0).FetchAsync(cts.Token).GetAwaiter().GetResult(); }
+            catch (OperationCanceledException) { threw = true; }
+            Check(threw, "robot provider H12: a cancel during the Google request is rethrown");
+        });
+
+        // H12b OpenAI は取れ、Google が取り消しで終わった後。Gemini は「確認中」のまま出す
+        WithRobotConfig("test-admin-key", true, env =>
+        {
+            using var cts = new CancellationTokenSource();
+            var net = new Both { Google = { CancelOnQuery = cts } };
+            using var http = new HttpClient(net);
+            var provider = new RobotUsageProvider(env.Locator, http, () => T0);
+            try { provider.FetchAsync(cts.Token).GetAwaiter().GetResult(); }
+            catch (OperationCanceledException) { }
+            var s = provider.Current(T0);
+            Check(s.Status == ProviderStatus.Available && s.Windows[1].Value == "—" && s.Windows[1].Summary == "確認中" && s.Windows[1].UsedPercent is null, "robot provider H12b: Gemini stays pending after a cancel");
+            Check(s.Details == "ロボット 今月 ¥62（概算）" + Dot + "Gemini 確認中" + Dot + "GPT ¥62" + Dot + "今日 ¥17", "robot provider H12b: details say Gemini is pending");
+        });
+
+        // H17 日をまたいだら 30 分未満でも取り直す
+        WithRobotConfig(null, true, env =>
+        {
+            var net = new Both();
+            using var http = new HttpClient(net);
+            var clock = T0;
+            var provider = new RobotUsageProvider(env.Locator, http, () => clock);
+            provider.FetchAsync(default).GetAwaiter().GetResult();
+            clock = new DateTimeOffset(2026, 12, 23, 23, 50, 0, TimeSpan.Zero);
+            provider.FetchAsync(default).GetAwaiter().GetResult();
+            Check(net.Google.Requests.Count == 4, "robot provider H17: after 30 minutes Google is called again");
+            clock = new DateTimeOffset(2026, 12, 24, 0, 10, 0, TimeSpan.Zero);
+            provider.FetchAsync(default).GetAwaiter().GetResult();
+            Check(net.Google.Requests.Count == 6, "robot provider H17: a new UTC day refetches within 30 minutes");
+        });
+
+        // H17b 日の区切りは UTC。時差つきの時計（日本時間）で、同じ日付のうちに UTC の日が変わる
+        WithRobotConfig(null, true, env =>
+        {
+            var net = new Both();
+            using var http = new HttpClient(net);
+            var jst = TimeSpan.FromHours(9);
+            var clock = new DateTimeOffset(2026, 12, 23, 8, 45, 0, jst);
+            var provider = new RobotUsageProvider(env.Locator, http, () => clock);
+            provider.FetchAsync(default).GetAwaiter().GetResult();
+            clock = new DateTimeOffset(2026, 12, 23, 8, 59, 59, jst);
+            provider.FetchAsync(default).GetAwaiter().GetResult();
+            Check(net.Google.Requests.Count == 2, "robot provider H17b: 08:59:59 JST is still the same UTC day");
+            // 最初の取得から 25 分。30 分の決まりでは取り直さないが、UTC の日が変わった
+            clock = new DateTimeOffset(2026, 12, 23, 9, 10, 0, jst);
+            provider.FetchAsync(default).GetAwaiter().GetResult();
+            Check(net.Google.Requests.Count == 4, "robot provider H17b: 09:10 JST is a new UTC day and refetches within 30 minutes");
+        });
+
+        // H18 表の名前を変えたら取り直す
+        WithRobotConfig(null, true, env =>
+        {
+            var net = new Both();
+            using var http = new HttpClient(net);
+            var clock = T0;
+            var provider = new RobotUsageProvider(env.Locator, http, () => clock);
+            provider.FetchAsync(default).GetAwaiter().GetResult();
+            env.Write("other-proj.ds.tbl");
+            clock = T0.AddMinutes(1);
+            provider.FetchAsync(default).GetAwaiter().GetResult();
+            Check(net.Google.Requests.Count == 4 && net.Google.Requests[3].Uri.ToString() == "https://bigquery.googleapis.com/bigquery/v2/projects/other-proj/queries",
+                "robot provider H18: a changed table refetches from the new project");
+        });
+
+        // H19 取れた後の失敗では、前に取れた今月の額を残す。次に取れたら新しい額に替わる
+        WithRobotConfig("test-admin-key", true, env =>
+        {
+            var net = new Both { Google = { QueryBody = BqOk("150", "38", "JPY") } };
+            using var http = new HttpClient(net);
+            var clock = T0;
+            var provider = new RobotUsageProvider(env.Locator, http, () => clock);
+            provider.FetchAsync(default).GetAwaiter().GetResult();
+            net.Google.QueryStatus = 403;
+            net.Google.QueryBody = "{\"error\":{\"message\":\"Access Denied: no permission\"}}";
+            clock = T0.AddMinutes(31);
+            var s = provider.FetchAsync(default).GetAwaiter().GetResult();
+            Check(s.Status == ProviderStatus.Warning && s.Summary == "今月 ¥212 / 上限 ¥3,000", "robot provider H19: a later Google failure keeps the month total");
+            Check(s.Windows[1].Value == "¥150" && Near(s.Windows[1].UsedPercent!.Value, 70.92, 0.01), "robot provider H19: the Gemini amount stays");
+            Check(s.Windows[1].Summary == "Google の取得に失敗: HTTP 403: Access Denied: no permission", "robot provider H19: the Gemini window names the failure");
+            Check(s.Details.Contains("Gemini ¥150") && s.Windows[0].Summary == "今日 ¥55\u3000／\u3000上限まで ¥2,788", "robot provider H19: details and today keep the amount");
+            clock = T0.AddMinutes(32);
+            s = provider.FetchAsync(default).GetAwaiter().GetResult();
+            Check(net.Google.Requests.Count == 6 && s.Windows[1].Value == "¥150" && s.Windows[1].Summary.StartsWith("Google の取得に失敗: "), "robot provider H19: a second failure still keeps the amount");
+            net.Google.QueryStatus = 200;
+            net.Google.QueryBody = BqOk("180", "40", "JPY");
+            clock = T0.AddMinutes(33);
+            s = provider.FetchAsync(default).GetAwaiter().GetResult();
+            Check(s.Status == ProviderStatus.Available && s.Windows[1].Value == "¥180" && s.Windows[1].Summary == "Google の請求（半日〜1 日遅れ）", "robot provider H19: the next success replaces the kept amount");
+        });
+
+        // H20 残すのは同じ月の額だけ。日が変わったら「今日」には入れない
+        foreach (var (later, value, today) in new[]
+                 {
+                     (new DateTimeOffset(2026, 12, 24, 0, 10, 0, TimeSpan.Zero), "¥150", "今日 ¥0\u3000／\u3000上限まで ¥2,850"),
+                     (new DateTimeOffset(2026, 12, 31, 23, 59, 59, TimeSpan.Zero), "¥150", "今日 ¥0\u3000／\u3000上限まで ¥2,850"),
+                     (new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero), "—", "今日 ¥0\u3000／\u3000上限まで ¥3,000"),
+                     (new DateTimeOffset(2027, 12, 23, 9, 0, 0, TimeSpan.Zero), "—", "今日 ¥0\u3000／\u3000上限まで ¥3,000")
+                 })
+            WithRobotConfig(null, true, env =>
             {
-                using var http = new HttpClient(new FakeOpenAI());
-                var store = new RobotUsageStore(null);
-                store.Apply(Pk("A", yen), T0);
-                var s = new RobotUsageProvider(locator, http, store, () => T0).FetchAsync(default).GetAwaiter().GetResult();
-                Check(Near(s.Windows[0].UsedPercent!.Value, percent, 0.001) && s.Windows[0].Summary.EndsWith("／\u3000" + tail), $"robot provider D7: {yen} yen against the limit");
+                var net = new Both { Google = { QueryBody = BqOk("150", "38", "JPY") } };
+                using var http = new HttpClient(net);
+                var clock = T0;
+                var provider = new RobotUsageProvider(env.Locator, http, () => clock);
+                var first = provider.FetchAsync(default).GetAwaiter().GetResult();
+                Check(first.Windows[0].Summary == "今日 ¥38\u3000／\u3000上限まで ¥2,850", "robot provider H20: today counts on the day of the fetch");
+                net.Google.QueryStatus = 403;
+                clock = later;
+                var s = provider.FetchAsync(default).GetAwaiter().GetResult();
+                Check(s.Windows[1].Value == value && s.Windows[0].Summary == today, $"robot provider H20: after a failure at {later:yyyy-MM-dd HH:mm} the kept amount is {value}");
             });
 
-        // D9 プロジェクト
-        WithOpenAIConfig("test-admin-key", locator =>
+        // H20b 同じ年でも、月が変わったら残さない
+        WithRobotConfig(null, true, env =>
         {
-            var fake = new FakeOpenAI();
-            using var http = new HttpClient(fake);
-            new RobotUsageProvider(locator, http, GeminiStore(), () => T0).FetchAsync(default).GetAwaiter().GetResult();
-            Check(Req(fake, 0).Contains("project_ids=proj_test"), "robot provider D9: project id is sent");
-        }, projectId: "proj_test");
+            var net = new Both { Google = { QueryBody = BqOk("150", "38", "JPY") } };
+            using var http = new HttpClient(net);
+            var clock = new DateTimeOffset(2026, 11, 30, 23, 50, 0, TimeSpan.Zero);
+            var provider = new RobotUsageProvider(env.Locator, http, () => clock);
+            provider.FetchAsync(default).GetAwaiter().GetResult();
+            net.Google.QueryStatus = 403;
+            clock = new DateTimeOffset(2026, 12, 1, 0, 5, 0, TimeSpan.Zero);
+            var s = provider.FetchAsync(default).GetAwaiter().GetResult();
+            Check(s.Windows[1].Value == "—", "robot provider H20b: a failure in the next month of the same year drops the amount");
+        });
 
-        // D11 時間切れ
-        WithOpenAIConfig("test-admin-key", locator =>
+        // H20c 残す額の日と月の区切りも UTC。日本時間の同じ日・同じ月のうちに、UTC の日・月が変わる
+        foreach (var (firstDay, value, today) in new[] { (23, "¥150", "今日 ¥0\u3000／\u3000上限まで ¥2,850"), (1, "—", "今日 ¥0\u3000／\u3000上限まで ¥3,000") })
+            WithRobotConfig(null, true, env =>
+            {
+                var net = new Both { Google = { QueryBody = BqOk("150", "38", "JPY") } };
+                using var http = new HttpClient(net);
+                var jst = TimeSpan.FromHours(9);
+                var clock = new DateTimeOffset(2026, 12, firstDay, 8, 50, 0, jst);
+                var provider = new RobotUsageProvider(env.Locator, http, () => clock);
+                provider.FetchAsync(default).GetAwaiter().GetResult();
+                net.Google.QueryStatus = 403;
+                clock = new DateTimeOffset(2026, 12, firstDay, 9, 10, 0, jst);
+                var s = provider.FetchAsync(default).GetAwaiter().GetResult();
+                Check(s.Windows[1].Value == value && s.Windows[0].Summary == today, $"robot provider H20c: a failure at 09:10 JST on December {firstDay} gives {value}");
+            });
+
+        // H21 設定が変わった後の失敗では、前の表の額を残さない
+        WithRobotConfig(null, true, env =>
         {
-            using var http = new HttpClient(new FakeOpenAI { CostsTimeout = true });
-            var s = new RobotUsageProvider(locator, http, GeminiStore(), () => T0).FetchAsync(default).GetAwaiter().GetResult();
-            Check(s.Status == ProviderStatus.Warning && s.Summary == "今月 ¥150 / 上限 ¥3,000" && s.Windows[1].Value == "¥150" && s.Windows[2].Value == "—", "robot provider D11: a cost timeout does not hide the robot");
+            var net = new Both { Google = { QueryBody = BqOk("150", "38", "JPY") } };
+            using var http = new HttpClient(net);
+            var clock = T0;
+            var provider = new RobotUsageProvider(env.Locator, http, () => clock);
+            provider.FetchAsync(default).GetAwaiter().GetResult();
+            env.Write("other-proj.ds.tbl");
+            net.Google.QueryStatus = 403;
+            clock = T0.AddMinutes(1);
+            var s = provider.FetchAsync(default).GetAwaiter().GetResult();
+            Check(s.Windows[1].Value == "—" && s.Windows[1].UsedPercent is null, "robot provider H21: a failure on a changed table drops the old amount");
+        });
+
+        // H23 取れた後に設定を消したら、前の額は出さない
+        WithRobotConfig(null, true, env =>
+        {
+            var net = new Both { Google = { QueryBody = BqOk("150", "38", "JPY") } };
+            using var http = new HttpClient(net);
+            var clock = T0;
+            var provider = new RobotUsageProvider(env.Locator, http, () => clock);
+            provider.FetchAsync(default).GetAwaiter().GetResult();
+            env.Gemini = false;
+            env.Write();
+            clock = T0.AddMinutes(1);
+            var s = provider.FetchAsync(default).GetAwaiter().GetResult();
+            Check(s.Status == ProviderStatus.Unavailable && s.Windows.Count == 0 && net.Google.Requests.Count == 2, "robot provider H23: removing the setting drops the amount without a request");
+        });
+
+        // H22 取れた後に通貨が未対応へ変わっても、前の額を残す
+        WithRobotConfig(null, true, env =>
+        {
+            var net = new Both { Google = { QueryBody = BqOk("150", "38", "JPY") } };
+            using var http = new HttpClient(net);
+            var clock = T0;
+            var provider = new RobotUsageProvider(env.Locator, http, () => clock);
+            provider.FetchAsync(default).GetAwaiter().GetResult();
+            net.Google.QueryBody = BqOk("10", "1", "EUR");
+            clock = T0.AddMinutes(31);
+            var s = provider.FetchAsync(default).GetAwaiter().GetResult();
+            Check(s.Status == ProviderStatus.Warning && s.Windows[1].Value == "¥150" && s.Windows[1].Summary == "Google の取得に失敗: 通貨 EUR は未対応", "robot provider H22: an unsupported currency after a success keeps the amount");
+        });
+
+        // H13・H14 上限の境目と丸め
+        foreach (var (amount, percent, value, tail) in new[] { ("2998.5", 99.95, "¥2,999", "上限まで ¥1"), ("3000", 100.0, "¥3,000", "上限まで ¥0"), ("3001", 100.0333, "¥3,001", "上限を ¥1 超過"), ("3200", 106.6667, "¥3,200", "上限を ¥200 超過") })
+            WithRobotConfig(null, true, env =>
+            {
+                using var http = new HttpClient(new Both { Google = { QueryBody = BqOk(amount, "0", "JPY") } });
+                var s = FetchRobot(env, http);
+                Check(Near(s.Windows[0].UsedPercent!.Value, percent, 0.001) && s.Windows[0].Value == value && s.Windows[0].Summary == "今日 ¥0\u3000／\u3000" + tail, $"robot provider H13/H14: {amount} yen against the limit");
+            });
+
+        // H15 行が null
+        WithRobotConfig(null, true, env =>
+        {
+            using var http = new HttpClient(new Both { Google = { QueryBody = BqRows("{\"v\":null}", "{\"v\":null}", "{\"v\":null}") } });
+            var s = FetchRobot(env, http);
+            Check(s.Status == ProviderStatus.Available && s.Windows[1].Value == "¥0" && s.Windows[1].UsedPercent == 0 && s.Windows[1].Summary == "Google の請求（半日〜1 日遅れ）", "robot provider H15: a null row is zero yen");
+        });
+
+        // H16 Google の例外の文に鍵の形があっても出さない
+        WithRobotConfig(null, true, env =>
+        {
+            using var http = new HttpClient(new Both { Google = { QueryThrows = new HttpRequestException("bad key sk-other-12345678") } });
+            var s = FetchRobot(env, http);
+            Check(s.Windows[1].Summary.StartsWith("Google の取得に失敗: ") && !s.Windows[1].Summary.Contains("sk-other-12345678") && !s.Details.Contains("sk-other-12345678"),
+                "robot provider H16: a key-shaped text is in no summary");
+        });
+
+        // OpenAI 側（store の無い形）
+        // D6 トークンだけ 500
+        WithRobotConfig("test-admin-key", false, env =>
+        {
+            using var http = new HttpClient(new Both { OpenAI = { UsageStatus = 500 } });
+            var s = FetchRobot(env, http);
+            Check(s.Status == ProviderStatus.Available && s.Windows[2].Value == "¥62" && s.Windows[2].Summary == "OpenAI の請求 $0.41 × 150 円", "robot provider D6: token failure keeps the cost");
+        });
+        // D9 プロジェクト
+        WithRobotConfig("test-admin-key", false, env =>
+        {
+            var net = new Both();
+            using var http = new HttpClient(net);
+            FetchRobot(env, http);
+            Check(Req(net.OpenAI, 0).Contains("project_ids=proj_test"), "robot provider D9: project id is sent");
+        }, projectId: "proj_test");
+        // D11 時間切れ
+        WithRobotConfig("test-admin-key", false, env =>
+        {
+            using var http = new HttpClient(new Both { OpenAI = { CostsTimeout = true } });
+            var s = FetchRobot(env, http);
+            Check(s.Status == ProviderStatus.Warning && s.Windows[2].Value == "—", "robot provider D11: a cost timeout is a warning");
             using var cancelled = new CancellationTokenSource();
             cancelled.Cancel();
             var threw = false;
-            try { new RobotUsageProvider(locator, http, GeminiStore(), () => T0).FetchAsync(cancelled.Token).GetAwaiter().GetResult(); }
+            try { new RobotUsageProvider(env.Locator, http, () => T0).FetchAsync(cancelled.Token).GetAwaiter().GetResult(); }
             catch (OperationCanceledException) { threw = true; }
             Check(threw, "robot provider D11: a cancelled token is rethrown");
-            using var http2 = new HttpClient(new FakeOpenAI { UsageTimeout = true });
-            s = new RobotUsageProvider(locator, http2, GeminiStore(), () => T0).FetchAsync(default).GetAwaiter().GetResult();
+            using var http2 = new HttpClient(new Both { OpenAI = { UsageTimeout = true } });
+            s = FetchRobot(env, http2);
             Check(s.Status == ProviderStatus.Available && s.Windows[2].Value == "¥62" && s.Windows[2].Summary == "OpenAI の請求 $0.41 × 150 円", "robot provider D11: a token timeout keeps the cost");
         });
-
-        // D12 FetchAsync の前
-        WithOpenAIConfig("test-admin-key", locator =>
-        {
-            var fake = new FakeOpenAI();
-            using var http = new HttpClient(fake);
-            var s = new RobotUsageProvider(locator, http, GeminiStore(), () => T0).Current(T0);
-            Check(s.Status == ProviderStatus.Available && s.Windows[2].Value == "—" && s.Windows[2].Summary == "確認中", "robot provider D12: before the first fetch GPT is pending");
-            Check(s.Details == "ロボット 今月 ¥150（概算）" + Dot + "Gemini ¥150" + Dot + "GPT 確認中" + Dot + "今日 ¥30（2往復）", "robot provider D12: details before the first fetch");
-            var e = new RobotUsageProvider(locator, http, new RobotUsageStore(null), () => T0).Current(T0);
-            Check(e.Status == ProviderStatus.Pending && e.Summary == "確認中" && e.Windows.Count == 0 && fake.Requests.Count == 0, "robot provider D12: nothing known yet is pending");
-        });
-
-        // D13 トークンの書式
-        foreach (var (tin, tout, tail) in new (long?, long?, string)[]
-                 { (999, 1000, " · 入力 999 ／ 出力 1K"), (999499, 999500, " · 入力 999K ／ 出力 1M"), (1240000, 1600, " · 入力 1.2M ／ 出力 2K"), (null, null, ""), (5000, null, "") })
-            WithOpenAIConfig(null, locator =>
-            {
-                using var http = new HttpClient(new FakeOpenAI());
-                var s = new RobotUsageProvider(locator, http, GeminiStore(150, tin, tout), () => T0).FetchAsync(default).GetAwaiter().GetResult();
-                Check(s.Windows[1].Summary == "機体が数えたトークン × 単価" + tail, $"robot provider D13: token format {tin}/{tout}");
-            });
-
-        // 13: 円の丸めは 0.5 を切り上げる（偶数丸めにしない）
-        WithOpenAIConfig(null, locator =>
-        {
-            using var http = new HttpClient(new FakeOpenAI());
-            var store = new RobotUsageStore(null);
-            store.Apply(Pk("A", 2998.5), T0);
-            var s = new RobotUsageProvider(locator, http, store, () => T0).FetchAsync(default).GetAwaiter().GetResult();
-            Check(s.Windows[0].Summary == "今日 ¥0 · 0 往復\u3000／\u3000上限まで ¥1" && s.Windows[0].Value == "¥2,999", "robot provider 13: 2998.5 yen rounds up and leaves ¥1");
-            var store2 = new RobotUsageStore(null);
-            store2.Apply(Pk("A", 100.5), T0);
-            var s2 = new RobotUsageProvider(locator, http, store2, () => T0).FetchAsync(default).GetAwaiter().GetResult();
-            Check(s2.Windows[0].Value == "¥101", "robot provider 13: 100.5 yen shows as ¥101");
-        });
-
         // 14: usage の途中の取り消しは外へ出す
-        WithOpenAIConfig("test-admin-key", locator =>
+        WithRobotConfig("test-admin-key", false, env =>
         {
             using var cts = new CancellationTokenSource();
-            using var http = new HttpClient(new FakeOpenAI { CancelOnUsage = cts });
+            using var http = new HttpClient(new Both { OpenAI = { CancelOnUsage = cts } });
             var threw = false;
-            try { new RobotUsageProvider(locator, http, GeminiStore(), () => T0).FetchAsync(cts.Token).GetAwaiter().GetResult(); }
+            try { new RobotUsageProvider(env.Locator, http, () => T0).FetchAsync(cts.Token).GetAwaiter().GetResult(); }
             catch (OperationCanceledException) { threw = true; }
             Check(threw, "robot provider 14: a cancel during the usage request is rethrown");
         });
-
-        // 15: 機体なし＋額の失敗
-        WithOpenAIConfig("test-admin-key", locator =>
-        {
-            using var http = new HttpClient(new FakeOpenAI { CostsStatus = 401 });
-            var s = new RobotUsageProvider(locator, http, new RobotUsageStore(null), () => T0).FetchAsync(default).GetAwaiter().GetResult();
-            Check(s.Status == ProviderStatus.Warning && s.Summary == "今月 ¥0 / 上限 ¥3,000", "robot provider 15: no robot and a costs failure is a warning with zero");
-        });
-
         // 16: 鍵を文に出さない
-        WithOpenAIConfig("test-admin-key", locator =>
+        WithRobotConfig("test-admin-key", false, env =>
         {
-            using var http = new HttpClient(new FakeOpenAI { CostsThrows = new HttpRequestException("bad key test-admin-key or sk-other-12345678") });
-            var s = new RobotUsageProvider(locator, http, GeminiStore(), () => T0).FetchAsync(default).GetAwaiter().GetResult();
+            using var http = new HttpClient(new Both { OpenAI = { CostsThrows = new HttpRequestException("bad key test-admin-key or sk-other-12345678") } });
+            var s = FetchRobot(env, http);
             Check(s.Windows[2].Summary == "OpenAI の取得に失敗: bad key [redacted] or [redacted]", "robot provider 16: the failure is shown without the keys");
-            Check(!s.Summary.Contains("test-admin-key") && s.Windows.All(w => !w.Summary.Contains("test-admin-key")), "robot provider 16: the configured key is in no summary");
-            Check(s.Windows.All(w => !w.Summary.Contains("sk-other-12345678")), "robot provider 16: a key-shaped text is in no summary");
+            Check(!s.Summary.Contains("test-admin-key") && s.Windows.All(w => !w.Summary.Contains("test-admin-key") && !w.Summary.Contains("sk-other-12345678")), "robot provider 16: no key in any summary");
         });
-
-        // 17: 合計が 0 円のときの割合は 0
-        WithOpenAIConfig(null, locator =>
-        {
-            using var http = new HttpClient(new FakeOpenAI());
-            var store = new RobotUsageStore(null);
-            store.Apply(Pk("A", 0), T0);
-            var s = new RobotUsageProvider(locator, http, store, () => T0).FetchAsync(default).GetAwaiter().GetResult();
-            Check(s.Windows[1].UsedPercent == 0, "robot provider 17: zero yen gives a zero share");
-        });
-
         // D14 月の始まりは UTC
-        WithOpenAIConfig("test-admin-key", locator =>
+        WithRobotConfig("test-admin-key", false, env =>
         {
-            var fake = new FakeOpenAI();
-            using var http = new HttpClient(fake);
+            var net = new Both();
+            using var http = new HttpClient(net);
             var jan = new DateTimeOffset(2027, 1, 1, 8, 0, 0, TimeSpan.FromHours(9));
-            new RobotUsageProvider(locator, http, new RobotUsageStore(null), () => jan).FetchAsync(default).GetAwaiter().GetResult();
-            Check(Req(fake, 0).Contains("start_time=1796083200"), "robot provider D14: month start is decided in UTC");
+            FetchRobot(env, http, () => jan);
+            Check(Req(net.OpenAI, 0).Contains("start_time=1796083200"), "robot provider D14: month start is decided in UTC");
         });
+        // 21: OpenAI の要求の URI
+        WithRobotConfig("test-admin-key", false, env =>
+        {
+            var net = new Both();
+            using var http = new HttpClient(net);
+            FetchRobot(env, http);
+            Check(net.OpenAI.Requests[0].Uri.PathAndQuery == "/v1/organization/costs?start_time=1796083200&bucket_width=1d&limit=31&group_by=line_item", "openai request 21: costs URI");
+            Check(net.OpenAI.Requests[1].Uri.PathAndQuery == "/v1/organization/usage/completions?start_time=1796083200&bucket_width=1d&limit=31&group_by=model", "openai request 21: usage URI");
+        });
+        WithRobotConfig("test-admin-key", false, env =>
+        {
+            var net = new Both();
+            using var http = new HttpClient(net);
+            FetchRobot(env, http);
+            Check(net.OpenAI.Requests[0].Uri.Query.EndsWith("&project_ids=proj_test") && net.OpenAI.Requests[1].Uri.Query.EndsWith("&project_ids=proj_test"), "openai request 21: both requests carry the project");
+        }, projectId: "proj_test");
     }
 
-    // ---- 偽の OpenAI と設定（D の共通部品） ----
+    // ---- 偽の OpenAI と設定の共通部品 ----
+    private static string Req(FakeOpenAI fake, int i) => fake.Requests[i].Uri.Query;
+
     private const string CostsJson = """{"data":[{"start_time":1797897600,"results":[{"amount":{"value":0.30,"currency":"usd"}}]},{"start_time":1797984000,"results":[{"amount":{"value":0.11,"currency":"usd"}}]}]}""";
     private const string UsageJson = """{"data":[{"start_time":1797984000,"results":[{"input_tokens":310000,"output_tokens":22000,"num_model_requests":40}]}]}""";
 
@@ -534,7 +1341,8 @@ internal static class Program
         }
     }
 
-    // 一時フォルダに設定ファイルを作り、OpenAI の鍵と CODEXBAR_CONFIG を差し替えて body を回す
+    // 一時フォルダに設定ファイルを作り、OpenAI の鍵と CODEXBAR_CONFIG を差し替えて body を回す。
+    // Google の環境変数は必ず null にする（本物の環境変数を読まない）
     private static void WithOpenAIConfig(string? apiKey, Action<ConfigLocator> body, string? projectId = null)
     {
         var dir = Path.Combine(Path.GetTempPath(), "aiusagetray-tests-" + Guid.NewGuid().ToString("N"));
@@ -544,7 +1352,8 @@ internal static class Program
             var path = Path.Combine(dir, "config.json");
             var key = apiKey is null ? "null" : "\"" + apiKey + "\"";
             File.WriteAllText(path, "{\"version\":1,\"providers\":[{\"id\":\"openai\",\"enabled\":false,\"apiKey\":" + key + "}]}");
-            WithEnv([("CODEXBAR_CONFIG", path), ("OPENAI_ADMIN_KEY", null), ("OPENAI_PROJECT_ID", projectId)], () => body(new ConfigLocator()));
+            WithEnv([("CODEXBAR_CONFIG", path), ("OPENAI_ADMIN_KEY", null), ("OPENAI_PROJECT_ID", projectId),
+                     ("AIUSAGETRAY_GCP_KEY_FILE", null), ("AIUSAGETRAY_GCP_BILLING_TABLE", null)], () => body(new ConfigLocator()));
         }
         finally
         {
@@ -612,23 +1421,6 @@ internal static class Program
         WithEnv([("OPENAI_PROJECT_ID", "proj_env")], () =>
             Check(OpenAIAdminClient.ResolveProjectId(cfgOnly) == "proj_env", "openai admin client 20: the environment project comes first"));
 
-        // 21: 要求の URI（D1 と同じ start_time 1796083200）
-        WithOpenAIConfig("test-admin-key", locator =>
-        {
-            var fake = new FakeOpenAI();
-            using var http = new HttpClient(fake);
-            new RobotUsageProvider(locator, http, GeminiStore(), () => T0).FetchAsync(default).GetAwaiter().GetResult();
-            Check(fake.Requests[0].Uri.PathAndQuery == "/v1/organization/costs?start_time=1796083200&bucket_width=1d&limit=31&group_by=line_item", "openai request 21: costs URI");
-            Check(fake.Requests[1].Uri.PathAndQuery == "/v1/organization/usage/completions?start_time=1796083200&bucket_width=1d&limit=31&group_by=model", "openai request 21: usage URI");
-        });
-        WithOpenAIConfig("test-admin-key", locator =>
-        {
-            var fake = new FakeOpenAI();
-            using var http = new HttpClient(fake);
-            new RobotUsageProvider(locator, http, GeminiStore(), () => T0).FetchAsync(default).GetAwaiter().GetResult();
-            Check(fake.Requests[0].Uri.Query.EndsWith("&project_ids=proj_test") && fake.Requests[1].Uri.Query.EndsWith("&project_ids=proj_test"), "openai request 21: both requests carry the project");
-        }, projectId: "proj_test");
-
         // 22: OpenAIUsageProvider のトークン・鍵の出どころ・30 日前
         WithOpenAIConfig("test-admin-key", locator =>
         {
@@ -649,354 +1441,7 @@ internal static class Program
         });
     }
 
-    // ---- C. 受け口（RobotUsageListener） ----
-    private static void SendUdp(int port, string text)
-    {
-        using var client = new System.Net.Sockets.UdpClient();
-        var bytes = Encoding.UTF8.GetBytes(text);
-        client.Send(bytes, bytes.Length, "127.0.0.1", port);
-    }
-
-    private static void RobotListenerChecks()
-    {
-        var store = new RobotUsageStore(null);
-        var changed = 0;
-        using var signal = new ManualResetEventSlim(false);
-        var listener = new RobotUsageListener(store, 0, () => T0);
-        listener.Changed += () => { Interlocked.Increment(ref changed); signal.Set(); };
-        Check(listener.IsListening && listener.BoundPort > 0, "robot listener: opens a port");
-        SendUdp(listener.BoundPort, PacketB);
-        Check(signal.Wait(TimeSpan.FromSeconds(3)), "robot listener: a packet raises Changed");
-        Check(Volatile.Read(ref changed) == 1 && store.Summarize(T0, "gemini").MonthYen == 150.25, "robot listener: Changed once and the store has the total");
-        signal.Reset();
-        SendUdp(listener.BoundPort, "hello");
-        SendUdp(listener.BoundPort, PacketB.Replace("150.25", "151"));
-        Check(signal.Wait(TimeSpan.FromSeconds(3)), "robot listener: keeps listening after a broken packet");
-        Check(store.Summarize(T0, "gemini").MonthYen == 151, "robot listener: the packet after a broken one is applied");
-        using (var second = new RobotUsageListener(new RobotUsageStore(null), listener.BoundPort, () => T0))
-            Check(!second.IsListening && second.BoundPort == 0, "robot listener: a second listener on the same port fails quietly");
-        var port = listener.BoundPort;
-        listener.Dispose();
-        signal.Reset();
-        var before = Volatile.Read(ref changed);
-        SendUdp(port, PacketB.Replace("150.25", "152"));
-        Check(!signal.Wait(TimeSpan.FromMilliseconds(500)) && Volatile.Read(ref changed) == before, "robot listener: nothing after Dispose");
-
-        // 10: 同じ電文を続けて受けても Changed は 1 回
-        var dupStore = new RobotUsageStore(null);
-        var dupChanged = 0;
-        using var dupSignal = new ManualResetEventSlim(false);
-        using (var dup = new RobotUsageListener(dupStore, 0, () => T0))
-        {
-            dup.Changed += () => { Interlocked.Increment(ref dupChanged); dupSignal.Set(); };
-            SendUdp(dup.BoundPort, PacketB);
-            Check(dupSignal.Wait(TimeSpan.FromSeconds(3)), "robot listener 10: the first packet raises Changed");
-            SendUdp(dup.BoundPort, PacketB);
-            Thread.Sleep(500);
-            Check(Volatile.Read(ref dupChanged) == 1 && dupStore.Summarize(T0, "gemini").MonthYen == 150.25, "robot listener 10: the same packet again does not raise Changed");
-        }
-
-        // 11: 購読が例外を投げても受け続ける
-        var throwStore = new RobotUsageStore(null);
-        using (var thrower = new RobotUsageListener(throwStore, 0, () => T0))
-        {
-            thrower.Changed += () => throw new InvalidOperationException("subscriber failed");
-            SendUdp(thrower.BoundPort, PacketB.Replace("150.25", "151"));
-            Thread.Sleep(300);
-            SendUdp(thrower.BoundPort, PacketB.Replace("150.25", "152"));
-            var deadline = DateTime.UtcNow.AddSeconds(3);
-            while (throwStore.Summarize(T0, "gemini").MonthYen != 152 && DateTime.UtcNow < deadline) Thread.Sleep(20);
-            Check(throwStore.Summarize(T0, "gemini").MonthYen == 152, "robot listener 11: keeps receiving after a subscriber throws");
-        }
-
-        // 12: Dispose はポートを放す
-        var releaseFirst = new RobotUsageListener(new RobotUsageStore(null), 0, () => T0);
-        var releasedPort = releaseFirst.BoundPort;
-        releaseFirst.Dispose();
-        using (var releaseSecond = new RobotUsageListener(new RobotUsageStore(null), releasedPort, () => T0))
-            Check(releaseSecond.IsListening && releaseSecond.BoundPort == releasedPort, "robot listener 12: Dispose releases the port");
-
-        // 26: 自分だけ（127.0.0.1）ではなく、LAN の宛先でも受ける。機体は LAN から送ってくる。
-        // LAN のアドレスが無い PC（網につながっていない）では確かめられないので飛ばす
-        var lan = System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
-            .Where(n => n.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up
-                && n.NetworkInterfaceType != System.Net.NetworkInformation.NetworkInterfaceType.Loopback)
-            .SelectMany(n => n.GetIPProperties().UnicastAddresses)
-            .Select(a => a.Address)
-            .FirstOrDefault(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && !System.Net.IPAddress.IsLoopback(a));
-        if (lan is null)
-        {
-            Console.WriteLine("SKIP robot listener 26: no LAN address on this PC");
-        }
-        else
-        {
-            var lanStore = new RobotUsageStore(null);
-            using var lanSignal = new ManualResetEventSlim();
-            using var lanListener = new RobotUsageListener(lanStore, 0, () => T0);
-            lanListener.Changed += () => lanSignal.Set();
-            using (var client = new System.Net.Sockets.UdpClient())
-            {
-                var bytes = Encoding.UTF8.GetBytes(PacketB);
-                client.Send(bytes, bytes.Length, new System.Net.IPEndPoint(lan, lanListener.BoundPort));
-            }
-            Check(lanSignal.Wait(TimeSpan.FromSeconds(3)) && lanStore.Summarize(T0, "gemini").MonthYen == 150.25, "robot listener 26: a packet to the LAN address arrives");
-        }
-    }
-
-    // ---- B. 合計の持ち方（RobotUsageStore） ----
     private static readonly DateTimeOffset T0 = new(2026, 12, 23, 10, 0, 0, TimeSpan.FromHours(9));
 
-    private static RobotUsagePacket Pk(string id, double yen, string provider = "gemini", int month = 202612, long? tokensIn = null, long? tokensOut = null) =>
-        new(id, provider, month, yen, tokensIn, tokensOut);
-
     private static bool Near(double actual, double expected, double tolerance = 1e-9) => Math.Abs(actual - expected) < tolerance;
-
-    private static void RobotStoreChecks()
-    {
-        var s = new RobotUsageStore(null);
-        var empty = s.Summarize(T0, "gemini");
-        Check(empty is { HasData: false, MonthYen: 0, TodayYen: 0, TurnsToday: 0, MonthInputTokens: null, MonthOutputTokens: null, LastSeen: null }, "robot store: empty store has no data");
-        Check(s.Apply(Pk("A", 100), T0), "robot store: first packet is applied");
-        var r = s.Summarize(T0, "gemini");
-        Check(r is { HasData: true, MonthYen: 100, TodayYen: 0, TurnsToday: 0 }, "robot store: first sight is not counted as today");
-        Check(s.Apply(Pk("A", 112.5), T0.AddMinutes(5)), "robot store: a larger total is applied");
-        r = s.Summarize(T0.AddMinutes(5), "gemini");
-        Check(r.MonthYen == 112.5 && r.TodayYen == 12.5 && r.TurnsToday == 1 && r.LastSeen == T0.AddMinutes(5), "robot store: today and turns grow with the total");
-        Check(!s.Apply(Pk("A", 112.5), T0.AddMinutes(6)), "robot store: the same total again changes nothing");
-        Check(s.Summarize(T0.AddMinutes(6), "gemini").TurnsToday == 1, "robot store: the same total again does not add a turn");
-        var nextMorning = T0.AddDays(1).AddHours(-1);
-        r = s.Summarize(nextMorning, "gemini");
-        Check(r.MonthYen == 112.5 && r.TodayYen == 0 && r.TurnsToday == 0, "robot store: a new day starts from zero when summarized");
-        Check(s.Apply(Pk("A", 120), nextMorning), "robot store: next day packet is applied");
-        r = s.Summarize(nextMorning, "gemini");
-        Check(r.MonthYen == 120 && r.TodayYen == 7.5 && r.TurnsToday == 1, "robot store: next day counts from the previous total");
-        Check(!s.Apply(Pk("A", 999, month: 202611), nextMorning), "robot store: an older month is ignored");
-        Check(s.Summarize(nextMorning, "gemini").MonthYen == 120, "robot store: an older month leaves the total");
-        var jan1 = new DateTimeOffset(2027, 1, 1, 8, 0, 0, TimeSpan.FromHours(9));
-        r = s.Summarize(jan1, "gemini");
-        Check(r.HasData && r.MonthYen == 0 && r.TodayYen == 0, "robot store: a new month shows zero before its first packet");
-        Check(s.Apply(Pk("A", 3, month: 202701), jan1), "robot store: first packet of the new month is applied");
-        r = s.Summarize(jan1, "gemini");
-        Check(r.MonthYen == 3 && r.TodayYen == 3 && r.TurnsToday == 1, "robot store: new month counts its first packet as today");
-
-        s = new RobotUsageStore(null);
-        s.Apply(Pk("A", 50), T0);
-        s.Apply(Pk("A", 0, month: 202701), jan1);
-        r = s.Summarize(jan1, "gemini");
-        Check(r.MonthYen == 0 && r.TurnsToday == 0, "robot store: a new month starting at zero has no turns");
-
-        s = new RobotUsageStore(null);
-        s.Apply(Pk("A", 100), T0);
-        s.Apply(Pk("A", 112.5), T0);
-        Check(s.Apply(Pk("A", 5), T0), "robot store: a total that vanished is applied");
-        r = s.Summarize(T0, "gemini");
-        Check(r.MonthYen == 5 && r.TodayYen == 0 && r.TurnsToday == 1, "robot store: a vanished total gives zero today");
-        s.Apply(Pk("A", 8), T0);
-        r = s.Summarize(T0, "gemini");
-        Check(r.MonthYen == 8 && r.TodayYen == 3 && r.TurnsToday == 2, "robot store: counting continues after the total vanished");
-
-        s = new RobotUsageStore(null);
-        s.Apply(Pk("A", 100), T0);
-        s.Apply(Pk("A", 110), T0);
-        s.Apply(Pk("B", 50), T0);
-        r = s.Summarize(T0, "gemini");
-        Check(r.MonthYen == 160 && r.TodayYen == 10 && r.TurnsToday == 1, "robot store: robots are summed");
-        s.Apply(Pk("A", 70, "openai"), T0);
-        Check(s.Summarize(T0, "gemini").MonthYen == 160 && s.Summarize(T0, "openai").MonthYen == 70, "robot store: providers are kept apart");
-
-        s = new RobotUsageStore(null);
-        s.Apply(Pk("A", 10), T0);
-        Check(s.Summarize(T0, "gemini") is { MonthInputTokens: null, MonthOutputTokens: null }, "robot store: no tokens stays null");
-        s.Apply(Pk("A", 12, tokensIn: 1000, tokensOut: 200), T0);
-        s.Apply(Pk("B", 5, tokensIn: 30, tokensOut: 4), T0);
-        r = s.Summarize(T0, "gemini");
-        Check(r.MonthInputTokens == 1030 && r.MonthOutputTokens == 204, "robot store: tokens are summed over robots");
-        var turnsBefore = r.TurnsToday;
-        Check(s.Apply(Pk("A", 12, tokensIn: 1500, tokensOut: 200), T0), "robot store: a token-only change is applied");
-        r = s.Summarize(T0, "gemini");
-        Check(r.MonthInputTokens == 1530 && r.MonthOutputTokens == 204 && r.TurnsToday == turnsBefore, "robot store: a token-only change adds no turn");
-
-        // PC の今月より先の月は受けない。受けると、偽の月の 1 通で本物の今月の分が月末まで捨てられ続ける
-        s = new RobotUsageStore(null);
-        Check(!s.Apply(Pk("A", 5, month: 202701), T0) && !s.Summarize(T0, "gemini").HasData, "robot store: next month is dropped");
-        s.Apply(Pk("A", 100), T0);
-        Check(!s.Apply(Pk("A", 5, month: 202701), T0), "robot store: next month does not replace this month's total");
-        Check(s.Apply(Pk("A", 101), T0) && s.Summarize(T0, "gemini").MonthYen == 101, "robot store: this month still updates after a next-month packet");
-        // 年をまたがない月（11 月に 12 月の電文）でも捨てる
-        s = new RobotUsageStore(null);
-        var nov = new DateTimeOffset(2026, 11, 15, 10, 0, 0, TimeSpan.FromHours(9));
-        Check(!s.Apply(Pk("A", 5, month: 202612), nov) && !s.Summarize(nov, "gemini").HasData, "robot store: next month within the same year is dropped");
-        Check(s.Apply(Pk("A", 6, month: 202611), nov) && s.Summarize(nov, "gemini").MonthYen == 6, "robot store: the current month in November is applied");
-        s = new RobotUsageStore(null);
-        Check(!s.Apply(Pk("A", 5, month: 209912), T0), "robot store: a far future month is dropped");
-        Check(s.Apply(Pk("A", 100), T0) && s.Summarize(T0, "gemini").MonthYen == 100, "robot store: a real packet still works after a far future one");
-        s = new RobotUsageStore(null);
-        Check(s.Apply(Pk("A", 9, month: 202611), T0), "robot store: a past month from a new robot is kept");
-        Check(s.Summarize(T0, "gemini") is { HasData: true, MonthYen: 0 }, "robot store: a past month is not counted in this month");
-
-        s = new RobotUsageStore(null);
-        var all64 = Enumerable.Range(0, 64).All(i => s.Apply(Pk($"D{i:00}", 1), T0));
-        Check(all64 && s.Summarize(T0, "gemini").MonthYen == 64, "robot store: 64 robots are kept");
-        Check(!s.Apply(Pk("D64", 1), T0) && s.Summarize(T0, "gemini").MonthYen == 64, "robot store: the 65th robot is dropped");
-        Check(s.Apply(Pk("D00", 2), T0) && s.Summarize(T0, "gemini").MonthYen == 65, "robot store: a known robot still updates at the limit");
-        // 一杯のときは、過ぎた月の分から捨てて枠を空ける。今月の分は残す
-        Check(s.Apply(Pk("D00", 3, month: 202701), jan1), "robot store: a known robot moves to the new month at the limit");
-        Check(s.Apply(Pk("NEW", 7, month: 202701), jan1), "robot store: a full store drops past months to make room");
-        Check(s.Summarize(jan1, "gemini").MonthYen == 10, "robot store: making room keeps this month's robots");
-        Check(s.Apply(Pk("D01", 1, month: 202701), jan1) && s.Summarize(jan1, "gemini").MonthYen == 11, "robot store: a dropped robot can come back");
-
-        // 4: 出力トークンだけの変化も表示の変化として受ける
-        s = new RobotUsageStore(null);
-        s.Apply(Pk("A", 100, tokensIn: 1500, tokensOut: 200), T0);
-        Check(s.Apply(Pk("A", 100, tokensIn: 1500, tokensOut: 300), T0) && s.Summarize(T0, "gemini").MonthOutputTokens == 300, "robot store 4: an output-token-only change is applied");
-
-        // 8: LastSeen は機体の中で一番新しいもの
-        s = new RobotUsageStore(null);
-        s.Apply(Pk("A", 1), T0);
-        s.Apply(Pk("B", 2), T0.AddMinutes(10));
-        Check(s.Summarize(T0.AddMinutes(10), "gemini").LastSeen == T0.AddMinutes(10), "robot store 8: LastSeen is the latest over robots");
-
-        var dir = Path.Combine(Path.GetTempPath(), "aiusagetray-tests-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            // 5: 月が替わった電文も保存する
-            var monthPath = Path.Combine(dir, "month", "robot-usage.json");
-            var monthStore = new RobotUsageStore(monthPath);
-            monthStore.Apply(Pk("A", 100), T0);
-            var newYear = new DateTimeOffset(2027, 1, 1, 8, 0, 0, TimeSpan.FromHours(9));
-            monthStore.Apply(Pk("A", 5, month: 202701), newYear);
-            Check(new RobotUsageStore(monthPath).Summarize(newYear, "gemini").MonthYen == 5, "robot store 5: a month change is saved");
-
-            // 6: 複数の機体の保存と読み直し
-            var twoPath = Path.Combine(dir, "two", "robot-usage.json");
-            var two = new RobotUsageStore(twoPath);
-            two.Apply(Pk("A", 1), T0);
-            two.Apply(Pk("B", 2), T0.AddSeconds(11));
-            Check(new RobotUsageStore(twoPath).Summarize(T0, "gemini").MonthYen == 3, "robot store 6: two robots are saved and reloaded");
-
-            // 7: 65 件の保存ファイルは 64 件まで読む
-            string EntryJson(string id, double monthYen, double dayStartYen) =>
-                "{\"Provider\":\"gemini\",\"DeviceId\":\"" + id + "\",\"Month\":202612,\"MonthYen\":" + monthYen.ToString(System.Globalization.CultureInfo.InvariantCulture)
-                + ",\"MonthInputTokens\":null,\"MonthOutputTokens\":null,\"LastSeen\":\"2026-12-23T10:00:00+09:00\",\"Day\":20261223,\"DayStartYen\":"
-                + dayStartYen.ToString(System.Globalization.CultureInfo.InvariantCulture) + ",\"DayTurns\":0}";
-            Directory.CreateDirectory(Path.Combine(dir, "hand"));
-            var bigPath = Path.Combine(dir, "hand", "big.json");
-            File.WriteAllText(bigPath, "[" + string.Join(",", Enumerable.Range(0, 65).Select(i => EntryJson($"D{i:00}", 1, 1))) + "]");
-            Check(new RobotUsageStore(bigPath).Summarize(T0, "gemini").MonthYen == 64, "robot store 7: a file with 65 entries loads 64");
-
-            // 9: 今日の分は負にならない
-            var negPath = Path.Combine(dir, "hand", "negative.json");
-            File.WriteAllText(negPath, "[" + EntryJson("A", 5, 10) + "]");
-            var neg = new RobotUsageStore(negPath).Summarize(T0, "gemini");
-            Check(neg.MonthYen == 5 && neg.TodayYen == 0, "robot store 9: today never goes below zero");
-        }
-        finally
-        {
-            if (Directory.Exists(dir)) Directory.Delete(dir, true);
-        }
-
-        dir = Path.Combine(Path.GetTempPath(), "aiusagetray-tests-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            var path = Path.Combine(dir, "sub", "robot-usage.json");
-            var first = new RobotUsageStore(path);
-            first.Apply(Pk("A", 100), T0);
-            Check(Directory.Exists(Path.Combine(dir, "sub")) && File.Exists(path), "robot store: saving creates the folder and file");
-            first.Apply(Pk("A", 112.5, tokensIn: 1000, tokensOut: 200), T0.AddMinutes(5));
-            r = new RobotUsageStore(path).Summarize(T0.AddMinutes(5), "gemini");
-            Check(r.MonthYen == 112.5 && r.TodayYen == 12.5 && r.TurnsToday == 1 && r.MonthInputTokens == 1000 && r.MonthOutputTokens == 200,
-                "robot store: state survives a restart");
-            File.WriteAllText(path, "{{{");
-            Check(!new RobotUsageStore(path).Summarize(T0, "gemini").HasData, "robot store: a broken file starts empty");
-
-            // 保存は 10 秒に 1 回まで（電文が続けて来ても書き込みを増やさない）。間の分は、次の保存か Flush で書く
-            var throttled = Path.Combine(dir, "throttle", "robot-usage.json");
-            var t = new RobotUsageStore(throttled);
-            t.Apply(Pk("A", 1), T0);
-            t.Apply(Pk("A", 2), T0.AddSeconds(9.999));
-            Check(new RobotUsageStore(throttled).Summarize(T0, "gemini").MonthYen == 1, "robot store: a save within 10 seconds is held back");
-            Check(t.Summarize(T0, "gemini").MonthYen == 2, "robot store: a held-back save still shows the new total");
-            t.Apply(Pk("A", 3), T0.AddSeconds(10));
-            Check(new RobotUsageStore(throttled).Summarize(T0, "gemini").MonthYen == 3, "robot store: a save at 10 seconds is written");
-            t.Apply(Pk("A", 4), T0.AddSeconds(11));
-            t.Flush();
-            Check(new RobotUsageStore(throttled).Summarize(T0, "gemini").MonthYen == 4, "robot store: Flush writes what was held back");
-            // PC の時計が戻っても、書き込みを止めたままにしない
-            t.Apply(Pk("A", 5), T0.AddSeconds(30));
-            t.Apply(Pk("A", 6), T0.AddSeconds(5));
-            Check(new RobotUsageStore(throttled).Summarize(T0, "gemini").MonthYen == 6, "robot store: a save after the clock went back is written");
-        }
-        finally
-        {
-            if (Directory.Exists(dir)) Directory.Delete(dir, true);
-        }
-    }
-
-    // ---- A. 電文（RobotUsagePacket.TryParse） ----
-    private const string PacketB = """{"v":1,"kind":"robot-usage","id":"4F39DC","provider":"gemini","month":202612,"month_yen":150.25,"month_in":1200000,"month_out":86000}""";
-
-    private static bool Parse(string json, out RobotUsagePacket? packet) =>
-        RobotUsagePacket.TryParse(Encoding.UTF8.GetBytes(json), out packet);
-
-    private static bool Accepts(string json) => Parse(json, out var p) && p is not null;
-
-    private static bool Rejects(string json) => !Parse(json, out var p) && p is null;
-
-    private static void RobotPacketChecks()
-    {
-        Check(Parse(PacketB, out var b) && b is { DeviceId: "4F39DC", Provider: "gemini", Month: 202612, MonthYen: 150.25, MonthInputTokens: 1200000, MonthOutputTokens: 86000 },
-            "robot packet: base packet parses with every field");
-        Check(Parse("""{"v":1,"kind":"robot-usage","id":"4F39DC","provider":"gemini","month":202612,"month_yen":150.25}""", out var noTokens)
-              && noTokens is { MonthInputTokens: null, MonthOutputTokens: null },
-            "robot packet: tokens are optional");
-        Check(Rejects(PacketB.Replace("\"v\":1", "\"v\":2")), "robot packet: v=2 is rejected");
-        Check(Rejects(PacketB.Replace("\"robot-usage\"", "\"other\"")), "robot packet: other kind is rejected");
-        Check(Parse(PacketB.Replace("\"gemini\"", "\"openai\""), out var openai) && openai!.Provider == "openai", "robot packet: openai provider is accepted");
-        Check(Rejects(PacketB.Replace("\"gemini\"", "\"claude\"")), "robot packet: claude provider is rejected");
-        Check(Rejects(PacketB.Replace("\"gemini\"", "\"Gemini\"")), "robot packet: provider is case sensitive");
-        Check(Accepts(PacketB.Replace("202612", "202001")), "robot packet: month 202001 is accepted");
-        Check(Accepts(PacketB.Replace("202612", "200001")), "robot packet: month 200001 is accepted");
-        Check(Accepts(PacketB.Replace("202612", "209912")), "robot packet: month 209912 is accepted");
-        foreach (var bad in new[] { "199912", "209913", "202600", "202613", "202612.5" })
-            Check(Rejects(PacketB.Replace("202612", bad)), $"robot packet: month {bad} is rejected");
-        Check(Accepts(PacketB.Replace("150.25", "0")), "robot packet: month_yen 0 is accepted");
-        Check(Accepts(PacketB.Replace("150.25", "1000000")), "robot packet: month_yen 1000000 is accepted");
-        Check(Rejects(PacketB.Replace("150.25", "-0.01")), "robot packet: negative month_yen is rejected");
-        Check(Rejects(PacketB.Replace("150.25", "1000000.01")), "robot packet: month_yen above the limit is rejected");
-        Check(Rejects(PacketB.Replace("150.25", "\"150\"")), "robot packet: month_yen as a string is rejected");
-        Check(Accepts(PacketB.Replace("4F39DC", "ABCDEFGHIJKLMNOP")), "robot packet: 16 character id is accepted");
-        Check(Rejects(PacketB.Replace("4F39DC", "ABCDEFGHIJKLMNOPQ")), "robot packet: 17 character id is rejected");
-        Check(Rejects(PacketB.Replace("4F39DC", "")), "robot packet: empty id is rejected");
-        Check(Rejects(PacketB.Replace("4F39DC", "a b")), "robot packet: id with a space is rejected");
-        Check(Accepts(PacketB.Replace("4F39DC", "a_B-9")), "robot packet: id with underscore and hyphen is accepted");
-        Check(Rejects(PacketB.Replace("4F39DC", "\uFF21")), "robot packet: full-width id is rejected");
-        Check(Accepts(PacketB.Replace("1200000", "1000000000000")), "robot packet: month_in at the limit is accepted");
-        Check(Rejects(PacketB.Replace("1200000", "1000000000001")), "robot packet: month_in above the limit is rejected");
-        Check(Rejects(PacketB.Replace("1200000", "-1")), "robot packet: negative month_in is rejected");
-        Check(Rejects(PacketB.Replace("1200000", "1.5")), "robot packet: fractional month_in is rejected");
-        // 1〜3: v の下限、id の記号、month_out の範囲
-        Check(Rejects(PacketB.Replace("\"v\":1", "\"v\":0")), "robot packet 1: v=0 is rejected");
-        Check(Rejects(PacketB.Replace("\"v\":1", "\"v\":-1")), "robot packet 1: v=-1 is rejected");
-        Check(Accepts(PacketB.Replace("4F39DC", "Zz09")), "robot packet 2: id Zz09 is accepted");
-        foreach (var symbol in new[] { "[", "{", "@", "`", ":", "/" })
-            Check(Rejects(PacketB.Replace("4F39DC", "A" + symbol + "B")), $"robot packet 2: id with '{symbol}' is rejected");
-        Check(Accepts(PacketB.Replace("86000", "1000000000000")), "robot packet 3: month_out at the limit is accepted");
-        Check(Rejects(PacketB.Replace("86000", "1000000000001")), "robot packet 3: month_out above the limit is rejected");
-        Check(Rejects(PacketB.Replace("86000", "-1")), "robot packet 3: negative month_out is rejected");
-        Check(Rejects(PacketB.Replace("86000", "1.5")), "robot packet 3: fractional month_out is rejected");
-        var padded = PacketB + new string(' ', 512 - Encoding.UTF8.GetByteCount(PacketB));
-        Check(Encoding.UTF8.GetByteCount(padded) == 512 && Accepts(padded), "robot packet: exactly 512 bytes is accepted");
-        Check(Rejects(padded + " "), "robot packet: 513 bytes is rejected");
-        Check(Rejects(""), "robot packet: empty data is rejected");
-        Check(Rejects("hello"), "robot packet: plain text is rejected");
-        Check(Rejects("[1,2]"), "robot packet: a JSON array is rejected");
-        Check(Rejects(PacketB.Replace("\"v\":1,", "")), "robot packet: missing v is rejected");
-        Check(Rejects(PacketB.Replace("\"kind\":\"robot-usage\",", "")), "robot packet: missing kind is rejected");
-        Check(Rejects(PacketB.Replace("\"id\":\"4F39DC\",", "")), "robot packet: missing id is rejected");
-        Check(Rejects(PacketB.Replace("\"provider\":\"gemini\",", "")), "robot packet: missing provider is rejected");
-        Check(Rejects(PacketB.Replace("\"month\":202612,", "")), "robot packet: missing month is rejected");
-        Check(Rejects(PacketB.Replace("\"month_yen\":150.25,", "")), "robot packet: missing month_yen is rejected");
-        Check(Rejects(PacketB.Replace("\"v\":1", "\"v\":\"1\"")), "robot packet: v as a string is rejected");
-        Check(Rejects(PacketB.Replace("\"v\":1", "\"v\":1.5")), "robot packet: fractional v is rejected");
-    }
 }

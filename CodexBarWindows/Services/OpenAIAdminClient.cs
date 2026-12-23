@@ -234,7 +234,7 @@ internal static class OpenAIAdminClient
         };
     }
 
-    private static string? FirstNonEmpty(params string?[] values)
+    internal static string? FirstNonEmpty(params string?[] values)
     {
         return values.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value))?.Trim();
     }

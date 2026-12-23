@@ -24,12 +24,6 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private IReadOnlyList<ProviderSnapshot> _snapshots = Array.Empty<ProviderSnapshot>();
     private Icon? _trayIcon;
     private bool _isRefreshing;
-    private readonly RobotUsageStore _robotStore;
-    private readonly RobotUsageListener? _robotListener;
-    private readonly RobotUsageProvider? _robotProvider;
-    private readonly SynchronizationContext? _ui;
-    private bool _exiting;
-    private int _robotUpdateQueued;
 
     public TrayApplicationContext()
     {
@@ -39,9 +33,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             Timeout = TimeSpan.FromSeconds(20)
         };
 
-        _robotStore = new RobotUsageStore(RobotUsageStore.DefaultPath);
-        var providers = BuildProviders(_configLocator, httpClient, _robotStore);
-        _robotProvider = providers.OfType<RobotUsageProvider>().FirstOrDefault();
+        var providers = BuildProviders(_configLocator, httpClient);
         _providerCoordinator = new ProviderCoordinator(providers);
 
         _showStatusItem = new ToolStripMenuItem(UiText.ShowStatus, null, (_, _) => ShowStatusWindow());
@@ -58,23 +50,6 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _menu.Items.Add(_openConfigFolderItem);
         _menu.Items.Add(new ToolStripSeparator());
         _menu.Items.Add(_exitItem);
-
-        _ui = SynchronizationContext.Current;
-        if (_robotProvider is not null)
-        {
-            _robotListener = new RobotUsageListener(_robotStore);
-            if (_ui is { } ui)
-            {
-                // 電文が続けて来ても、画面の作り直しは 1 本にまとめる
-                _robotListener.Changed += () =>
-                {
-                    if (Interlocked.Exchange(ref _robotUpdateQueued, 1) == 0)
-                    {
-                        ui.Post(_ => OnRobotUsageChanged(), null);
-                    }
-                };
-            }
-        }
 
         _notifyIcon = new NotifyIcon
         {
@@ -133,7 +108,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _ = RefreshProvidersAsync();
     }
 
-    internal static IReadOnlyList<IUsageProvider> BuildProviders(ConfigLocator configLocator, HttpClient httpClient, RobotUsageStore robotStore)
+    internal static IReadOnlyList<IUsageProvider> BuildProviders(ConfigLocator configLocator, HttpClient httpClient)
     {
         var resolved = configLocator.Resolve();
 
@@ -156,7 +131,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         if (IsEnabled("robot", true))
         {
-            providers.Add(new RobotUsageProvider(configLocator, httpClient, robotStore));
+            providers.Add(new RobotUsageProvider(configLocator, httpClient));
         }
 
         if (providers.Count == 0)
@@ -186,7 +161,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         try
         {
-            _snapshots = WithCurrentRobot(await _providerCoordinator.RefreshAllAsync(_refreshCancellation.Token));
+            _snapshots = await _providerCoordinator.RefreshAllAsync(_refreshCancellation.Token);
             UpdateProvidersMenu(_snapshots);
             SetTrayIcon(_snapshots);
             UpdateTrayText(_snapshots);
@@ -281,38 +256,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
     }
 
-    // 機体から数字が届いたとき。通信はせず、ロボットの snapshot だけ作り直す
-    private void OnRobotUsageChanged()
-    {
-        Interlocked.Exchange(ref _robotUpdateQueued, 0);
-        if (_exiting || _statusForm.IsDisposed || _robotProvider is null)
-        {
-            return;
-        }
-
-        _snapshots = WithCurrentRobot(_snapshots);
-        UpdateProvidersMenu(_snapshots);
-        _statusForm.SetSnapshots(_snapshots, UiText.Refreshed);
-    }
-
-    // ロボットの 1 件を、いま手元にある数字で作り直す。
-    // 取得（ほかの提供元の通信）を待つ間に届いた機体の数字を、古い結果で上書きしないため
-    private IReadOnlyList<ProviderSnapshot> WithCurrentRobot(IReadOnlyList<ProviderSnapshot> snapshots)
-    {
-        if (_robotProvider is null)
-        {
-            return snapshots;
-        }
-
-        var robot = _robotProvider.Current(DateTimeOffset.Now);
-        return snapshots.Select(s => s.ProviderId == RobotUsageProvider.ProviderId ? robot : s).ToArray();
-    }
-
     private void ExitApplication()
     {
-        _exiting = true;
-        _robotListener?.Dispose();
-        _robotStore.Flush();
         _autoRefreshTimer?.Stop();
         _autoRefreshTimer?.Dispose();
         _resetNotificationTimer?.Stop();
@@ -428,9 +373,6 @@ internal sealed class TrayApplicationContext : ApplicationContext
             _refreshCancellation?.Cancel();
             _refreshCancellation?.Dispose();
             _gaugeLink.Dispose();
-            _robotListener?.Dispose();
-            // 「終了」を通らない終わり方でも、書かずにおいた分を書く（2 回呼んでも害はない）
-            _robotStore.Flush();
             _statusForm.AllowClose();
             _statusForm.Dispose();
             _notifyIcon.Dispose();
