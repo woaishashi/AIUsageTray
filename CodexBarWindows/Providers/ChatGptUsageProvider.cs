@@ -5,7 +5,7 @@ using CodexBarWindows.Services;
 namespace CodexBarWindows.Providers;
 
 /// <summary>
-/// ChatGPT と Codex の共用枠。残量計へ送るためだけの提供元で、PC の画面には出さない。
+/// ChatGPT と Codex の共用枠。残量計と PC の画面（縮小表示の行・詳細表示のカード）に出す。
 /// </summary>
 internal sealed class ChatGptUsageProvider : IUsageProvider
 {
@@ -24,7 +24,8 @@ internal sealed class ChatGptUsageProvider : IUsageProvider
 
     public string Id => ProviderId;
 
-    public string DisplayName => "ChatGPT";
+    // 画面と通知に出る名前。残量計の画面の名前に合わせる
+    public string DisplayName => "GPT";
 
     public async Task<ProviderSnapshot> FetchAsync(CancellationToken cancellationToken)
     {

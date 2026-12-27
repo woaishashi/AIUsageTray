@@ -112,6 +112,7 @@ internal static class Program
         GaugeLineChecks(T0);
         ChatGptChecks();
         GaugeExtrasChecks(claude);
+        GptViewChecks(claude, now);
         Console.WriteLine($"{_checks} checks passed.");
     }
 
@@ -212,7 +213,7 @@ internal static class Program
     {
         var fake = new FakeChatGpt();
         var s = FetchChatGpt(fake);
-        Check(s.ProviderId == "chatgpt" && s.DisplayName == "ChatGPT" && s.Status == ProviderStatus.Available && s.RefreshedAt == T0, "chatgpt C1: id, name, status and time");
+        Check(s.ProviderId == "chatgpt" && s.DisplayName == "GPT" && s.Status == ProviderStatus.Available && s.RefreshedAt == T0, "chatgpt C1: id, name, status and time");
         Check(s.Summary == "5時間 5% ／ 週間 3%" && s.Plan == "plus", "chatgpt C1: summary and plan");
         Check(s.Windows.Count == 2
               && s.Windows[0] == new UsageWindow("5時間", "5% 使用", DateTimeOffset.FromUnixTimeSeconds(1798377945), 5, WindowKind.Session)
@@ -427,6 +428,198 @@ internal static class Program
                 Check(TrayApplicationContext.BuildChatGptProvider(new ConfigLocator(), http)?.Id == "chatgpt", "gauge extras T7: a ChatGPT provider is made when it is turned on");
             });
         });
+    }
+
+    // ---- G. PC の画面の GPT（縮小表示の行・詳細表示のカード・通知領域） ----
+    private static readonly Color GptAccentColor = Color.FromArgb(126, 214, 190);
+    private const int GptCardHeight = 309;      // 155 + 77 * 2（5時間・週間）
+    private const string GptLoggedOut = "Codex のログインが切れています（Codex を開くと戻ります）";
+
+    private static ProviderSnapshot MakeGpt(DateTimeOffset now, double session = 12, double weekly = 55) =>
+        new("chatgpt", "GPT", ProviderStatus.Available, "5時間 12% ／ 週間 55%", "",
+            [new("5時間", "12% 使用", now.AddHours(4), session, WindowKind.Session), new("週間", "55% 使用", now.AddDays(5), weekly, WindowKind.Weekly)],
+            now, "plus");
+
+    private static void GptViewChecks(ProviderSnapshot claude, DateTimeOffset now)
+    {
+        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var down = typeof(Control).GetMethod("OnMouseDown", flags)!;
+        void Click(Control v, int x, int y, int clicks = 1) => down.Invoke(v, [new MouseEventArgs(MouseButtons.Left, clicks, x, y, 0)]);
+        StatusForm Open(params ProviderSnapshot[] snapshots)
+        {
+            var form = new StatusForm(() => { }, () => { }, () => { });
+            form.SetSnapshots(snapshots, "");
+            return form;
+        }
+        Color Pixel(Control v, int x, int y)
+        {
+            using var bmp = new Bitmap(new MemoryStream(RenderAt(v, 96)));
+            return bmp.GetPixel(x, y);
+        }
+        var gpt = MakeGpt(now);
+        var robot = MakeRobot(now);
+        var loggedOut = new ProviderSnapshot("chatgpt", "GPT", ProviderStatus.Unavailable, GptLoggedOut, "", [], now);
+
+        // G1 縮小表示の大きさ。GPT の行の分だけ高くなり（55 → 82）、幅は変わらない
+        using (var v = CompactView(claude, gpt))
+        {
+            Check(v.Size == new Size(422, 82), "gpt view G1: Claude and GPT are 422x82");
+            using var bitmap = new Bitmap(v.Width, v.Height);
+            v.DrawToBitmap(bitmap, new Rectangle(Point.Empty, v.Size));
+            bitmap.Save(".tmp/compact-gpt-test.png");
+        }
+        using (var v = CompactView(claude, robot, gpt))
+        {
+            Check(v.Size == new Size(510, 82), "gpt view G1: with the robot column it is 510x82");
+            using var bitmap = new Bitmap(v.Width, v.Height);
+            v.DrawToBitmap(bitmap, new Rectangle(Point.Empty, v.Size));
+            bitmap.Save(".tmp/compact-gpt-robot-test.png");
+        }
+        using (var v = CompactView(claude, loggedOut))
+            Check(v.Size == new Size(422, 82), "gpt view G1: a GPT row without values keeps its row");
+
+        // G2 GPT の行の棒。棒は y=71〜73、5時間の列は x=71 から、週間の列は x=159 から、幅 78
+        using (var v = CompactView(claude, robot, gpt))
+        {
+            Check(CompactPixel(v, 73, 72).ToArgb() == GptAccentColor.ToArgb(), "gpt view G2: the five-hour bar has the GPT colour");
+            Check(CompactPixel(v, 85, 72).ToArgb() != GptAccentColor.ToArgb(), "gpt view G2: 12% does not reach x=85");
+            Check(CompactPixel(v, 195, 72).ToArgb() == GptAccentColor.ToArgb(), "gpt view G2: the weekly bar reaches x=195 at 55%");
+            Check(CompactPixel(v, 206, 72).ToArgb() != GptAccentColor.ToArgb(), "gpt view G2: 55% does not reach x=206");
+            Check(CompactPixel(v, 73, 45).ToArgb() == ClaudeAccentColor.ToArgb(), "gpt view G2: the Claude bar keeps the Claude colour");
+            Check(CompactPixel(v, 425, 45).ToArgb() == RobotAccentColor.ToArgb(), "gpt view G2: the robot bar stays on the first row");
+            Check(CompactPixel(v, 425, 72).ToArgb() != RobotAccentColor.ToArgb(), "gpt view G2: nothing of the robot on the GPT row");
+        }
+        foreach (var (percent, expected) in new[] { (89.9, GptAccentColor), (90.0, RobotErrorColor) })
+        {
+            using var v = CompactView(claude, MakeGpt(now, percent));
+            Check(CompactPixel(v, 100, 72).ToArgb() == expected.ToArgb(), $"gpt view G2: bar colour at {percent}%");
+        }
+
+        // G3 ポインタの文
+        using (var v = CompactView(claude, gpt))
+        {
+            RenderAt(v, 96);
+            Check(v.TipAt(new Point(20, 58)).StartsWith("GPT plus  ·  5時間 12% ／ 週間 55%"), "gpt view G3: the name shows plan and summary");
+            // 値の字（列の左 38）の上では値そのもの、その右では枠の説明
+            Check(v.TipAt(new Point(80, 58)) == "12%" && v.TipAt(new Point(170, 58)) == "55%", "gpt view G3: the values are 12% and 55%");
+            Check(v.TipAt(new Point(140, 58)).StartsWith("5時間  12% 使用  ·  リセット "), "gpt view G3: the five-hour column shows its window");
+            Check(v.TipAt(new Point(230, 58)).StartsWith("週間  55% 使用  ·  リセット "), "gpt view G3: the weekly column shows its window");
+            Check(v.TipAt(new Point(140, 30)).Contains("セッション"), "gpt view G3: the Claude row keeps its own tip");
+        }
+
+        // G4 値が取れていないとき。「—」を出さず、理由の文を 5時間の列の左端（x=71）から出す
+        using (var v = CompactView(claude, loggedOut))
+        {
+            RenderAt(v, 96);
+            Check(v.TipAt(new Point(72, 58)) == GptLoggedOut && v.TipAt(new Point(300, 58)) == GptLoggedOut && v.TipAt(new Point(412, 58)) == GptLoggedOut,
+                "gpt view G4: the reason fills the row from x=71 to the right edge");
+            Check(v.TipAt(new Point(20, 58)).StartsWith("GPT"), "gpt view G4: the name stays");
+        }
+        using (var v = CompactView(claude, ProviderSnapshot.Pending("chatgpt", "GPT")))
+        {
+            RenderAt(v, 96);
+            Check(v.TipAt(new Point(72, 58)) == "確認中", "gpt view G4: a pending GPT row says so");
+        }
+        // 取得済みで窓が片方だけなら、無い方は「—」
+        using (var v = CompactView(claude, new ProviderSnapshot("chatgpt", "GPT", ProviderStatus.Available, "s", "", [new("週間", "55% 使用", now.AddDays(5), 55, WindowKind.Weekly)], now)))
+        {
+            RenderAt(v, 96);
+            Check(v.TipAt(new Point(72, 58)) == "—", "gpt view G4: a fetched GPT without the five-hour window shows a dash");
+        }
+        // 取得済みで窓が 1 つも無いときも「—」（要約の文は出さない）
+        using (var v = CompactView(claude, new ProviderSnapshot("chatgpt", "GPT", ProviderStatus.Available, "s", "", [], now)))
+        {
+            RenderAt(v, 96);
+            Check(v.TipAt(new Point(72, 58)) == "—" && v.TipAt(new Point(160, 58)) == "—", "gpt view G4: a fetched GPT without windows shows two dashes");
+        }
+        // 失敗でも前の窓が残っていれば、値を出す（文で潰さない）
+        using (var v = CompactView(claude, gpt with { Status = ProviderStatus.Error }))
+        {
+            RenderAt(v, 96);
+            Check(v.TipAt(new Point(140, 58)).StartsWith("5時間  12% 使用"), "gpt view G4: a failed GPT with windows still shows them");
+        }
+
+        // G5 縮小表示のダブルクリック。GPT の行（y=51 から下）なら GPT のカード
+        var claudeHeight = 157 + ClaudeCardHeight + 16;
+        var gptHeight = 157 + GptCardHeight + 16;
+        var robotHeight = 157 + RobotCardHeight + 16;
+        foreach (var (x, y, expected, what) in new[]
+                 {
+                     (100, 50, claudeHeight, "y=50 is still the Claude row"), (100, 51, gptHeight, "y=51 is the GPT row"),
+                     (460, 30, robotHeight, "the robot column on the first row opens the robot card"), (460, 60, gptHeight, "the GPT row wins under the robot column"),
+                 })
+        {
+            using var w = Open(claude, robot, gpt);
+            Click(w.Controls[0], x, y, 2);
+            Check(w.Size == new Size(420, expected), "gpt view G5: " + what);
+        }
+        using (var w = Open(claude, robot))
+        {
+            Click(w.Controls[0], 100, 52, 2);
+            Check(w.Height == claudeHeight, "gpt view G5: without GPT the lower edge opens the Claude card");
+        }
+
+        // G6 カードの並びは Claude → GPT → OpenAI → ロボット。点は 4 つで、左から x=185・199・213・227（幅 7）
+        var openai = new ProviderSnapshot("openai", "OpenAI", ProviderStatus.Available, "ok", "",
+            [new("セッション", "", now.AddHours(3), 10, WindowKind.Session), new("週間", "", now.AddDays(4), 20, WindowKind.Weekly)], now, "API");
+        using (var w = Open(claude, openai, robot, gpt))
+        {
+            var v = (PopoverView)w.Controls[0];
+            var opened = new List<string>();
+            v.UrlOpener = opened.Add;
+            Click(v, 100, 30, 2);
+            Check(w.Height == 157 + ClaudeCardHeight + 16, "gpt view G6: the first card is Claude");
+            RenderAt(v, 96);
+            Click(v, 200, 300);
+            Check(w.Height == gptHeight, "gpt view G6: the second card is GPT");
+            Check(Pixel(v, 202, 91 + GptCardHeight + 8).ToArgb() == GptAccentColor.ToArgb(), "gpt view G6: the second dot has the GPT colour");
+            Check(Pixel(v, 188, 91 + GptCardHeight + 8).ToArgb() != ClaudeAccentColor.ToArgb(), "gpt view G6: the first dot is not lit");
+            // 棒は幅 338（x=41 から）。12% は x=81 まで、55% は x=226 まで
+            Check(Pixel(v, 60, 91 + 95 + 34).ToArgb() == GptAccentColor.ToArgb() && Pixel(v, 100, 91 + 95 + 34).ToArgb() != GptAccentColor.ToArgb(), "gpt view G6: the five-hour meter is 12% in the GPT colour");
+            Check(Pixel(v, 200, 91 + 95 + 77 + 34).ToArgb() == GptAccentColor.ToArgb() && Pixel(v, 260, 91 + 95 + 77 + 34).ToArgb() != GptAccentColor.ToArgb(), "gpt view G6: the weekly meter is 55% in the GPT colour");
+            using (var bmp = new Bitmap(new MemoryStream(RenderAt(v, 96)))) bmp.Save(".tmp/detail-gpt-test.png");
+            // G7 GPT のカードに「モデル別の週間枠」の欄は無い
+            var tips = Enumerable.Range(0, GptCardHeight).Select(dy => v.TipAt(new Point(45, 91 + dy))).Distinct().ToList();
+            Check(tips.Contains("5時間") && tips.Contains("週間") && tips.Any(t => t.StartsWith("取得 ")), "gpt view G7: the card has the two meters and the fetch time");
+            Check(!tips.Contains("モデル別の週間枠") && !tips.Contains("追加の使用量情報なし") && !tips.Contains("取得元からの提供なし"), "gpt view G7: the card has no per-model part");
+            // G8 「使用状況 ↗」
+            Click(v, 341, 91 + GptCardHeight - 30);
+            Check(opened.SequenceEqual(["https://chatgpt.com/codex/settings/usage"]) && w.Height == gptHeight, "gpt view G8: the usage link opens the ChatGPT page and stays on the card");
+            RenderAt(v, 96);
+            Click(v, 200, 300);
+            Check(w.Height == 157 + 420 + 16, "gpt view G6: the third card is OpenAI");
+            RenderAt(v, 96);
+            var openaiTips = Enumerable.Range(0, 420).Select(dy => v.TipAt(new Point(45, 91 + dy))).Distinct().ToList();
+            Check(openaiTips.Contains("モデル別の週間枠"), "gpt view G7: the OpenAI card keeps its per-model part");
+            Click(v, 341, 91 + 420 - 30);
+            Check(opened.Count == 2 && opened[1] == "https://platform.openai.com/usage", "gpt view G8: the OpenAI link is unchanged");
+            RenderAt(v, 96);
+            Click(v, 200, 300);
+            Check(w.Height == robotHeight, "gpt view G6: the last card is the robot");
+            RenderAt(v, 96);
+            Click(v, 200, 300);
+            Check(w.Height == 157 + ClaudeCardHeight + 16, "gpt view G6: and then Claude again");
+        }
+        // 値が取れていない GPT のカードも、5時間・週間の 2 段（高さは同じ）
+        using (var w = Open(claude, loggedOut))
+        {
+            Click(w.Controls[0], 100, 60, 2);
+            Check(w.Height == gptHeight, "gpt view G6: a GPT card without values has the same height");
+        }
+
+        // G9 画面に出す一覧（ChatGPT の取得が済むまで）
+        var stub = new StubProvider(_ => gpt);
+        var list = TrayApplicationContext.WithChatGptForScreen([claude, robot], null, [claude, gpt]);
+        Check(list.Count == 2 && list[0] == claude && list[1] == robot, "gpt view G9: without the ChatGPT provider nothing is added");
+        list = TrayApplicationContext.WithChatGptForScreen([claude, robot], stub, []);
+        Check(list.Count == 3 && list[0] == claude && list[1] == robot && list[2].ProviderId == "chatgpt" && list[2].DisplayName == "ChatGPT" && list[2].Status == ProviderStatus.Pending,
+            "gpt view G9: the first time GPT is pending, at the end");
+        list = TrayApplicationContext.WithChatGptForScreen([claude, robot], stub, [robot, gpt, claude]);
+        Check(list.Count == 3 && list[0] == claude && list[1] == robot && list[2] == gpt, "gpt view G9: later the previous GPT values stay until the new ones come");
+
+        // G10 通知領域のアイコンの棒は増やさない
+        var icon = TrayApplicationContext.ForTrayIcon([claude, openai, robot, gpt]);
+        Check(icon.Count == 2 && icon[0] == claude && icon[1] == openai, "gpt view G10: the tray icon leaves out the robot and GPT");
     }
 
     // ---- F. 画面（PopoverView・StatusForm） ----

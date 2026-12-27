@@ -28,6 +28,7 @@ internal sealed class PopoverView : Control
     private const int DetailWidth = 420;
     private static readonly Color ClaudeAccent = Color.FromArgb(236, 177, 143);
     private static readonly Color RobotAccent = Color.FromArgb(159, 184, 245);
+    private static readonly Color GptAccent = Color.FromArgb(126, 214, 190);
 
     public PopoverView(Action refresh, Action settings, Action exit)
     {
@@ -58,7 +59,7 @@ internal sealed class PopoverView : Control
     {
         get
         {
-            if (Compact) return CompactRowsTop + CompactRowHeight + 4;
+            if (Compact) return CompactRowsTop + CompactRowHeight * CompactProviders().Count + 4;
             var (cards, current) = DetailState();
             return 157 + cards[current].Height + (cards.Count >= 2 ? 16 : 0);
         }
@@ -71,13 +72,15 @@ internal sealed class PopoverView : Control
     private int _detailIndex;
 
     // 詳細表示のカードの並びと、出しているカードの番号。
-    // 並びは Claude、ほかの提供元（codex・claude・robot 以外）、最後にロボット。番号は、提供元が減っても範囲に収める
+    // 並びは Claude、GPT、ほかの提供元（codex・claude・chatgpt・robot 以外）、最後にロボット。番号は、提供元が減っても範囲に収める
     private (List<DetailCard> Cards, int Current) DetailState()
     {
         var cards = new List<DetailCard>();
         var claude = ClaudeSnapshot();
         cards.Add(new DetailCard(claude, CardHeight(claude), ClaudeAccent));
-        foreach (var snapshot in _snapshots.Where(s => s.ProviderId is not "codex" and not "claude" and not RobotUsageProvider.ProviderId))
+        if (GptSnapshot() is { } gpt)
+            cards.Add(new DetailCard(gpt, 155 + 77 * Meters(gpt).Count, GptAccent));
+        foreach (var snapshot in _snapshots.Where(s => s.ProviderId is not "codex" and not "claude" and not ChatGptUsageProvider.ProviderId and not RobotUsageProvider.ProviderId))
             cards.Add(new DetailCard(snapshot, CardHeight(snapshot), Color.FromArgb(159, 184, 245)));
         if (RobotSnapshot() is { } robot)
             cards.Add(new DetailCard(robot, 155 + 77 * robot.Windows.Count, RobotAccent));
@@ -92,6 +95,9 @@ internal sealed class PopoverView : Control
     // Codex は 2026-12-21 に外した。データが届いても表示しない。
     private ProviderSnapshot ClaudeSnapshot() => _snapshots.FirstOrDefault(s => s.ProviderId == "claude")
         ?? new ProviderSnapshot("claude", "Claude", ProviderStatus.Pending, UiText.Checking, "", Array.Empty<UsageWindow>(), DateTimeOffset.Now);
+
+    // ChatGPT と Codex の共用枠。設定で外してあれば届かないので、行もカードも出さない
+    private ProviderSnapshot? GptSnapshot() => _snapshots.FirstOrDefault(s => s.ProviderId == ChatGptUsageProvider.ProviderId);
 
     private ProviderSnapshot? RobotSnapshot() => _snapshots.FirstOrDefault(s => s.ProviderId == RobotUsageProvider.ProviderId);
 
@@ -157,7 +163,8 @@ internal sealed class PopoverView : Control
         Invalidate();
     }
 
-    private List<ProviderSnapshot> CompactProviders() => [ClaudeSnapshot()];
+    private List<ProviderSnapshot> CompactProviders() =>
+        GptSnapshot() is { } gpt ? [ClaudeSnapshot(), gpt] : [ClaudeSnapshot()];
 
     /// <summary>列の見出しと、その列に入る枠を選ぶ条件。モデル別の枠は届いた名前のまま列にする。</summary>
     private List<(string Label, Func<UsageWindow, bool> Match)> CompactColumns()
@@ -190,9 +197,17 @@ internal sealed class PopoverView : Control
         var y = CompactRowsTop;
         foreach (var s in CompactProviders())
         {
-            var accent = ClaudeAccent;
+            var isGpt = s.ProviderId == ChatGptUsageProvider.ProviderId;
+            var accent = isGpt ? GptAccent : ClaudeAccent;
             TextAt(g, s.DisplayName, 9, y, CompactNameWidth, 19, 9.5f, true, accent);
             _tips[^1] = (_tips[^1].Bounds, $"{s.DisplayName} {s.Plan}  ·  {s.Summary}  ·  取得 {s.RefreshedAt.LocalDateTime:M/d HH:mm}");
+            // GPT の行は、値が取れていないあいだ「—」を出さず、理由の文だけを行いっぱいに出す
+            if (isGpt && s.Status != ProviderStatus.Available && s.Windows.Count == 0)
+            {
+                TextAt(g, s.Status == ProviderStatus.Pending ? UiText.Checking : s.Summary, ColumnX(0), y, w - ColumnX(0) - 9, 19, 8, false, CodexColors.MutedText);
+                y += CompactRowHeight;
+                continue;
+            }
             var anyMeter = false;
             for (var i = 0; i < columns.Count; i++)
             {
@@ -300,16 +315,25 @@ internal sealed class PopoverView : Control
         }
         using (var line = new Pen(Color.FromArgb(30, Color.White))) g.DrawLine(line, x, y, x + width, y);
         y += 12;
-        var modelLabel = "モデル別の週間枠";
-        var model = s.Windows.Any(w => w.Kind == WindowKind.ModelWeekly) ? "上のメーターに表示"
-            : s.Status == ProviderStatus.Available ? "取得元からの提供なし" : "接続後に取得";
-        TextAt(g, modelLabel, x, y, width, 20, 8, false, CodexColors.MutedText);
-        TextAt(g, model, x, y + 22, width, 26, 10, true);
-        TextAt(g, s.CostLine ?? "追加の使用量情報なし", x, y + 53, width, 23, 8, false, CodexColors.MutedText);
-        var extra = s.Windows.FirstOrDefault(w => w.Kind == WindowKind.Extra);
-        if (extra is not null) TextAt(g, extra.Summary, x, y + 76, width, 22, 8, false, CodexColors.MutedText);
+        // GPT にはモデル別の枠が無いので、この欄を出さない（カードの高さもその分低い）
+        if (s.ProviderId != ChatGptUsageProvider.ProviderId)
+        {
+            var modelLabel = "モデル別の週間枠";
+            var model = s.Windows.Any(w => w.Kind == WindowKind.ModelWeekly) ? "上のメーターに表示"
+                : s.Status == ProviderStatus.Available ? "取得元からの提供なし" : "接続後に取得";
+            TextAt(g, modelLabel, x, y, width, 20, 8, false, CodexColors.MutedText);
+            TextAt(g, model, x, y + 22, width, 26, 10, true);
+            TextAt(g, s.CostLine ?? "追加の使用量情報なし", x, y + 53, width, 23, 8, false, CodexColors.MutedText);
+            var extra = s.Windows.FirstOrDefault(w => w.Kind == WindowKind.Extra);
+            if (extra is not null) TextAt(g, extra.Summary, x, y + 76, width, 22, 8, false, CodexColors.MutedText);
+        }
         TextAt(g, $"取得 {s.RefreshedAt.LocalDateTime:M/d HH:mm}", x, card.Bottom - 39, width - 78, 23, 8, false, CodexColors.MutedText);
-        var url = s.ProviderId switch { "claude" => "https://claude.ai/settings/usage", _ => "https://platform.openai.com/usage" };
+        var url = s.ProviderId switch
+        {
+            "claude" => "https://claude.ai/settings/usage",
+            ChatGptUsageProvider.ProviderId => "https://chatgpt.com/codex/settings/usage",
+            _ => "https://platform.openai.com/usage"
+        };
         Button(g, new Rectangle(card.Right - 98, card.Bottom - 44, 78, 28), "使用状況 ↗", () => UrlOpener(url));
     }
 
@@ -437,11 +461,13 @@ internal sealed class PopoverView : Control
         var point = new Point((int)(e.X / (DeviceDpi / 96f)), (int)(e.Y / (DeviceDpi / 96f)));
         if (e.Clicks >= 2)
         {
-            // 縮小表示のダブルクリックは、押した場所で開くカードを決める。ロボットの列ならロボット、それ以外は Claude
+            // 縮小表示のダブルクリックは、押した場所で開くカードを決める。GPT の行なら GPT、ロボットの列ならロボット、それ以外は Claude
             if (Compact)
-                _detailIndex = RobotSnapshot() is not null && point.X >= ColumnX(CompactColumns().Count) - 5
-                    ? DetailState().Cards.Count - 1
-                    : 0;
+                _detailIndex = GptSnapshot() is not null && point.Y >= CompactRowsTop + CompactRowHeight
+                    ? 1
+                    : RobotSnapshot() is not null && point.X >= ColumnX(CompactColumns().Count) - 5
+                        ? DetailState().Cards.Count - 1
+                        : 0;
             ToggleLayout();
             return;
         }
