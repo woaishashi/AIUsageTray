@@ -107,6 +107,7 @@ internal static class Program
         OpenAIFetchChecks();
         GcpBillingChecks();
         RobotProviderChecks();
+        UsdJpyChecks();
         ProviderOrderChecks();
         RobotViewChecks(claude, now);
         GaugeLineChecks(T0);
@@ -1099,13 +1100,231 @@ internal static class Program
     {
         public readonly FakeOpenAI OpenAI = new();
         public readonly FakeGoogle Google = new();
+        public readonly FakeRate Rate = new();
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var host = request.RequestUri!.Host;
-            HttpMessageHandler target = host is "oauth2.googleapis.com" or "bigquery.googleapis.com" ? Google : OpenAI;
+            HttpMessageHandler target = host is "oauth2.googleapis.com" or "bigquery.googleapis.com" ? Google
+                : host == "api.frankfurter.dev" ? Rate : OpenAI;
             return new HttpMessageInvoker(target, false).SendAsync(request, cancellationToken);
         }
+    }
+
+    // 為替の API の偽物。何も決めなければ 150 円を返す（前からある検査の額を変えないため）
+    private sealed class FakeRate : HttpMessageHandler
+    {
+        public readonly List<Uri> Requests = new();
+        public int Status = 200;
+        public string Body = RateJson("150");
+        public Exception? Throws;
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requests.Add(request.RequestUri!);
+            if (Throws is not null) throw Throws;
+            return Task.FromResult(new HttpResponseMessage((System.Net.HttpStatusCode)Status)
+            {
+                Content = new StringContent(Body, Encoding.UTF8, "application/json")
+            });
+        }
+    }
+
+    private static string RateJson(string jpy) => "{\"amount\":1.0,\"base\":\"USD\",\"date\":\"2026-12-24\",\"rates\":{\"JPY\":" + jpy + "}}";
+
+    // ---- K. 1 ドルの値（UsdJpyRate） ----
+    private static void UsdJpyChecks()
+    {
+        var dec23 = new DateTimeOffset(2026, 12, 23, 1, 0, 0, TimeSpan.Zero);
+        decimal Refresh(UsdJpyRate rate, FakeRate fake, string path, DateTimeOffset now)
+        {
+            using var http = new HttpClient(fake);
+            rate.RefreshAsync(http, path, now, default).GetAwaiter().GetResult();
+            return rate.Value;
+        }
+
+        Check(new UsdJpyRate().Value == 162m && UsdJpyRate.Fallback == 162m, "usdjpy K1: before anything is read the rate is 162 yen");
+        Check(UsdJpyRate.Endpoint == "https://api.frankfurter.dev/v1/latest?base=USD&symbols=JPY" && UsdJpyRate.CacheFileName == "usdjpy.json", "usdjpy K1: the address and the file name are the documented ones");
+
+        // K2 初めて：取りに行き、丸めて覚える。同じ月は取り直さない
+        WithTempDir(dir =>
+        {
+            var path = Path.Combine(dir, "usdjpy.json");
+            var fake = new FakeRate { Body = RateJson("161.95") };
+            var rate = new UsdJpyRate();
+            Check(Refresh(rate, fake, path, dec23) == 162m, "usdjpy K2: 161.95 is rounded to 162");
+            Check(fake.Requests.Count == 1 && fake.Requests[0].AbsoluteUri == "https://api.frankfurter.dev/v1/latest?base=USD&symbols=JPY", "usdjpy K2: one request to the rate address");
+            Check(File.ReadAllText(path) == "{\"month\":\"2026-12\",\"rate\":162}", "usdjpy K2: the month and the rate are written to the file");
+            fake.Body = RateJson("170");
+            Check(Refresh(rate, fake, path, new DateTimeOffset(2026, 12, 31, 23, 59, 59, TimeSpan.Zero)) == 162m && fake.Requests.Count == 1, "usdjpy K2: no new request until the last second of the UTC month");
+            Check(Refresh(rate, fake, path, new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero)) == 170m && fake.Requests.Count == 2, "usdjpy K2: the first refresh of the next UTC month asks again");
+            Check(File.ReadAllText(path) == "{\"month\":\"2027-01\",\"rate\":170}", "usdjpy K2: the file is replaced for the new month");
+            // 月は UTC で数える。日本時間の 1/1 8:59 はまだ UTC の 12 月
+            var jst = TimeSpan.FromHours(9);
+            var other = new UsdJpyRate();
+            var fake2 = new FakeRate { Body = RateJson("180") };
+            File.WriteAllText(path, "{\"month\":\"2026-12\",\"rate\":162}");
+            Check(Refresh(other, fake2, path, new DateTimeOffset(2027, 1, 1, 8, 59, 59, jst)) == 162m && fake2.Requests.Count == 0, "usdjpy K2: 8:59 JST on the 1st is still the old UTC month");
+            Check(Refresh(other, fake2, path, new DateTimeOffset(2027, 1, 1, 9, 0, 0, jst)) == 180m && fake2.Requests.Count == 1, "usdjpy K2: 9:00 JST on the 1st is the new UTC month");
+        });
+
+        // K3 起動し直しても、ファイルの値を使う
+        WithTempDir(dir =>
+        {
+            var path = Path.Combine(dir, "usdjpy.json");
+            File.WriteAllText(path, "{\"month\":\"2026-12\",\"rate\":158}");
+            var fake = new FakeRate { Body = RateJson("170") };
+            Check(Refresh(new UsdJpyRate(), fake, path, dec23) == 158m && fake.Requests.Count == 0, "usdjpy K3: a rate saved for this month is used without a request");
+        });
+
+        // K4 取れない：前の月の値を使い続け、1 時間あけて取り直す
+        WithTempDir(dir =>
+        {
+            var path = Path.Combine(dir, "usdjpy.json");
+            File.WriteAllText(path, "{\"month\":\"2026-11\",\"rate\":155}");
+            var fake = new FakeRate { Status = 500 };
+            var rate = new UsdJpyRate();
+            Check(Refresh(rate, fake, path, dec23) == 155m && fake.Requests.Count == 1, "usdjpy K4: a failed request keeps last month's rate");
+            Check(File.ReadAllText(path) == "{\"month\":\"2026-11\",\"rate\":155}", "usdjpy K4: a failed request does not touch the file");
+            Check(Refresh(rate, fake, path, dec23.AddMinutes(59).AddSeconds(59)) == 155m && fake.Requests.Count == 1, "usdjpy K4: no retry within the hour");
+            Check(Refresh(rate, fake, path, dec23.AddHours(1)) == 155m && fake.Requests.Count == 2, "usdjpy K4: a retry after exactly one hour");
+            Check(UsdJpyRate.RetryInterval == TimeSpan.FromHours(1), "usdjpy K4: the retry interval is one hour");
+            // 時計が戻ったら待たない
+            Check(Refresh(rate, fake, path, dec23.AddMinutes(-1)) == 155m && fake.Requests.Count == 3, "usdjpy K4: a clock that went back does not block the retry");
+            fake.Status = 200;
+            fake.Body = RateJson("160.4");
+            Check(Refresh(rate, fake, path, dec23.AddHours(3)) == 160m && fake.Requests.Count == 4, "usdjpy K4: the next success replaces the rate");
+            // 成功の後に次の月で失敗しても、待ち時間は前の失敗から数えない
+            fake.Status = 500;
+            var jan = new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero);
+            Check(Refresh(rate, fake, path, jan) == 160m && fake.Requests.Count == 5, "usdjpy K4: next month's failure keeps the rate");
+        });
+
+        // K4b 失敗の後に取れたら、待ち時間は消える（月が変わってすぐ取りに行く）
+        WithTempDir(dir =>
+        {
+            var path = Path.Combine(dir, "usdjpy.json");
+            var fake = new FakeRate { Status = 500 };
+            var rate = new UsdJpyRate();
+            var late = new DateTimeOffset(2026, 12, 31, 22, 30, 0, TimeSpan.Zero);
+            Refresh(rate, fake, path, late);
+            fake.Status = 200;
+            Check(Refresh(rate, fake, path, late.AddHours(1)) == 150m && fake.Requests.Count == 2, "usdjpy K4b: the retry succeeds");
+            fake.Body = RateJson("151");
+            Check(Refresh(rate, fake, path, late.AddMinutes(90)) == 151m && fake.Requests.Count == 3, "usdjpy K4b: after a success the new month is asked at once");
+        });
+
+        // K5 取れず、覚えた値も無い：162 円
+        WithTempDir(dir =>
+        {
+            var path = Path.Combine(dir, "usdjpy.json");
+            foreach (var (fake, label) in new[]
+                     {
+                         (new FakeRate { Status = 404 }, "a 404"),
+                         (new FakeRate { Throws = new HttpRequestException("no network") }, "a network error"),
+                         (new FakeRate { Throws = new TaskCanceledException("timeout") }, "a timeout"),
+                         (new FakeRate { Body = "not json" }, "a body that is not JSON"),
+                         (new FakeRate { Body = "[]" }, "a body that is an array"),
+                         (new FakeRate { Body = "{\"rates\":[]}" }, "rates that are not an object"),
+                         (new FakeRate { Body = "{\"rates\":{\"EUR\":0.9}}" }, "rates without JPY"),
+                         (new FakeRate { Body = RateJson("\"161.95\"") }, "a rate given as text"),
+                         (new FakeRate { Body = RateJson("null") }, "a null rate")
+                     })
+            {
+                Check(Refresh(new UsdJpyRate(), fake, path, dec23) == 162m && fake.Requests.Count == 1 && !File.Exists(path), $"usdjpy K5: {label} falls back to 162 yen and writes nothing");
+            }
+        });
+
+        // K6 範囲の端（丸めた後で 50〜500 円）と丸め方
+        WithTempDir(dir =>
+        {
+            var path = Path.Combine(dir, "usdjpy.json");
+            foreach (var (body, expected) in new[] { ("49.4", 162m), ("49.5", 50m), ("500.4", 500m), ("500.5", 162m), ("0", 162m), ("-161", 162m), ("161.5", 162m), ("162.5", 163m), ("162.4", 162m) })
+            {
+                if (File.Exists(path)) File.Delete(path);
+                Check(Refresh(new UsdJpyRate(), new FakeRate { Body = RateJson(body) }, path, dec23) == expected, $"usdjpy K6: a rate of {body} gives {expected}");
+            }
+            Check(UsdJpyRate.Min == 50m && UsdJpyRate.Max == 500m, "usdjpy K6: the accepted range is 50 to 500 yen");
+        });
+
+        // K7 覚えたファイルが読めない形なら、無いものとして取り直す
+        WithTempDir(dir =>
+        {
+            var path = Path.Combine(dir, "usdjpy.json");
+            foreach (var bad in new[] { "broken", "[]", "{\"month\":\"2026-12\"}", "{\"rate\":158}", "{\"month\":202612,\"rate\":158}", "{\"month\":\"2026-12\",\"rate\":\"158\"}", "{\"month\":\"2026-12\",\"rate\":49}", "{\"month\":\"2026-12\",\"rate\":501}" })
+            {
+                File.WriteAllText(path, bad);
+                var fake = new FakeRate { Body = RateJson("171") };
+                Check(Refresh(new UsdJpyRate(), fake, path, dec23) == 171m && fake.Requests.Count == 1, $"usdjpy K7: an unreadable file is fetched again ('{bad}')");
+            }
+            // 読めないファイルで、取るのにも失敗したら 162 円（前の値を引きずらない）
+            File.WriteAllText(path, "{\"month\":\"2026-12\",\"rate\":501}");
+            Check(Refresh(new UsdJpyRate(), new FakeRate { Status = 500 }, path, dec23) == 162m, "usdjpy K7: an unreadable file and a failed request give 162 yen");
+            // 端の値は読む
+            File.WriteAllText(path, "{\"month\":\"2026-12\",\"rate\":50}");
+            Check(Refresh(new UsdJpyRate(), new FakeRate(), path, dec23) == 50m, "usdjpy K7: a saved rate of 50 is read");
+            File.WriteAllText(path, "{\"month\":\"2026-12\",\"rate\":500}");
+            Check(Refresh(new UsdJpyRate(), new FakeRate(), path, dec23) == 500m, "usdjpy K7: a saved rate of 500 is read");
+        });
+
+        // K8 ファイルの場所が変わったら読み直す。書けない場所でも、動いているあいだは覚えている
+        WithTempDir(dir =>
+        {
+            var a = Path.Combine(dir, "a.json");
+            var b = Path.Combine(dir, "b.json");
+            File.WriteAllText(a, "{\"month\":\"2026-12\",\"rate\":158}");
+            File.WriteAllText(b, "{\"month\":\"2026-12\",\"rate\":140}");
+            var rate = new UsdJpyRate();
+            var fake = new FakeRate();
+            Check(Refresh(rate, fake, a, dec23) == 158m && Refresh(rate, fake, b, dec23) == 140m && fake.Requests.Count == 0, "usdjpy K8: another file path is read again");
+            // 読めないファイルへ変わったら、前の場所の月と値を引きずらない
+            var c = Path.Combine(dir, "c.json");
+            File.WriteAllText(c, "broken");
+            var failing = new FakeRate { Status = 500 };
+            Check(Refresh(rate, failing, c, dec23) == 162m && failing.Requests.Count == 1, "usdjpy K8: an unreadable file at another path drops the old month and rate");
+            // 場所が変わったら、失敗の後の待ち時間も数え直す
+            var d = Path.Combine(dir, "d.json");
+            Check(Refresh(rate, failing, d, dec23.AddMinutes(1)) == 162m && failing.Requests.Count == 2, "usdjpy K8: another path does not wait for the retry interval");
+            var missing = Path.Combine(dir, "no-such-folder", "usdjpy.json");
+            var fake2 = new FakeRate { Body = RateJson("166") };
+            Check(Refresh(rate, fake2, missing, dec23) == 166m && Refresh(rate, fake2, missing, dec23) == 166m && fake2.Requests.Count == 1, "usdjpy K8: a rate that cannot be saved is still kept in memory");
+        });
+
+        // K9 取り消しは外へ出す
+        WithTempDir(dir =>
+        {
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+            using var http = new HttpClient(new FakeRate { Throws = new OperationCanceledException(cts.Token) });
+            var thrown = false;
+            try { new UsdJpyRate().RefreshAsync(http, Path.Combine(dir, "usdjpy.json"), dec23, cts.Token).GetAwaiter().GetResult(); }
+            catch (OperationCanceledException) { thrown = true; }
+            Check(thrown, "usdjpy K9: a cancelled refresh is not swallowed");
+        });
+
+        // K10 ロボットの額に使われる。覚える場所は設定ファイルと同じフォルダ
+        WithRobotConfig("test-admin-key", true, env =>
+        {
+            var net = new Both { Google = { QueryBody = BqOk("1.00", "0.10", "USD") }, Rate = { Body = RateJson("161.95") } };
+            using var http = new HttpClient(net);
+            var provider = new RobotUsageProvider(env.Locator, http, () => T0);
+            var s = provider.FetchAsync(default).GetAwaiter().GetResult();
+            Check(s.Windows[1].Value == "¥162" && s.Windows[1].Summary == "Google の請求 $1.00 × 162 円（半日〜1 日遅れ）", "usdjpy K10: the Gemini dollars are converted at the fetched rate");
+            Check(s.Windows[2].Value == "¥66" && s.Windows[2].Summary == "OpenAI の請求 $0.41 × 162 円 · 入力 310K ／ 出力 22K", "usdjpy K10: the GPT dollars are converted at the fetched rate");
+            Check(s.Summary == "今月 ¥228 / 上限 ¥3,000" && s.Windows[0].Summary == "今日 ¥34\u3000／\u3000上限まで ¥2,772", "usdjpy K10: the total and today use the fetched rate");
+            Check(File.ReadAllText(Path.Combine(Path.GetDirectoryName(env.ConfigPath)!, "usdjpy.json")) == "{\"month\":\"2026-12\",\"rate\":162}", "usdjpy K10: the rate is saved next to the config file");
+            provider.FetchAsync(default).GetAwaiter().GetResult();
+            Check(net.Rate.Requests.Count == 1 && net.OpenAI.Requests.Count == 4, "usdjpy K10: the rate is asked once, not at every refresh");
+        });
+
+        // K11 為替が取れなくても、額は 162 円で出る（状態は正常のまま）
+        WithRobotConfig(null, true, env =>
+        {
+            var net = new Both { Google = { QueryBody = BqOk("2.00", "0", "USD") }, Rate = { Status = 500 } };
+            using var http = new HttpClient(net);
+            var s = FetchRobot(env, http);
+            Check(s.Status == ProviderStatus.Available && s.Windows[1].Value == "¥324", "usdjpy K11: a failed rate request leaves the robot card on 162 yen");
+        });
     }
 
     // 一時フォルダの設定ファイルと鍵のファイル。robot に keyFile・billingTable を書く（gemini が false なら書かない）

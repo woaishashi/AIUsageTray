@@ -30,10 +30,13 @@ After launch, AIUsageTray appears in the Windows notification area. Right-click 
     - In Google Cloud: turn on the standard usage cost export for the billing account (Billing → Billing export → BigQuery export), create a service account with the roles BigQuery Job User on the project and BigQuery Data Viewer on the dataset, and download its JSON key. A multi-region dataset (US or EU) is filled from the start of the previous month; a single-region dataset only from the day the export was turned on.
     - The export is half a day to a day behind. The app asks Google at most once every 30 minutes, and again when the UTC day changes or the setting changes.
     - When a later request fails, the amount already read for the same month and the same setting stays on show, with the failure written under it and the card marked `要確認`. A failed request is tried again at the next refresh.
-    - A cost in JPY is shown as is. A cost in USD is converted at a fixed 1 USD = 150 JPY. Other currencies are reported as a failure.
+    - A cost in JPY is shown as is. A cost in USD is converted at the month's rate (see below). Other currencies are reported as a failure.
     - The key file gives read access to your billing data. Keep it out of the repository and out of shared folders.
-  - GPT: the OpenAI Admin API cost for the current UTC month (the same key lookup as the OpenAI provider), converted at a fixed 1 USD = 150 JPY.
-  - The amounts are rough. The rate (150 yen per dollar) and the monthly limit (3,000 yen) are fixed in code and cannot be set in the config. Set `providers[].enabled` to `false` for id `robot` to turn the provider off.
+  - GPT: the OpenAI Admin API cost for the current UTC month (the same key lookup as the OpenAI provider), converted at the month's rate.
+  - The yen per dollar rate is read once a month. At the first refresh of a new UTC month the app asks `api.frankfurter.dev` (the European Central Bank reference rate; no key, no account, and nothing is sent but the request itself), rounds the answer to a whole yen, and uses it for the rest of that month. The rate is saved as `usdjpy.json` next to the config file, and the cards show it (`$0.41 × 162 円`).
+    - When the request fails, the app keeps the last saved rate (162 yen when none was ever saved) and tries again an hour later. An answer outside 50 to 500 yen is treated as a failure.
+    - To set the rate by hand for the current month, edit `usdjpy.json` (`{"month":"2026-12","rate":162}`) and restart the app.
+  - The amounts are rough. The monthly limit (3,000 yen) is fixed in code and cannot be set in the config. Set `providers[].enabled` to `false` for id `robot` to turn the provider off.
   - Both figures cover everything billed under that key or billing account, not only the robot.
   - The app no longer listens on the network. An earlier version received totals from the robot over UDP port `47811`; that was removed on 2026-12-23.
 

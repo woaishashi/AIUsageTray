@@ -6,12 +6,11 @@ namespace CodexBarWindows.Providers;
 /// <summary>
 /// ロボットの今月の使用量。数字の元は 2 つ。
 /// Gemini は Google Cloud の請求の書き出し（BigQuery）、GPT は OpenAI の Admin API の今月の額。
-/// ドルは 1 ドル 150 円の概算で円にする。
+/// ドルは、月に一度取り直す 1 ドルの値（UsdJpyRate）で円にする。
 /// </summary>
 internal sealed class RobotUsageProvider : IUsageProvider
 {
     public const string ProviderId = "robot";
-    public const decimal UsdJpy = 150m;
     public const int MonthlyLimitYen = 3000;
     public static readonly TimeSpan GeminiRefreshInterval = TimeSpan.FromMinutes(30);
 
@@ -33,6 +32,7 @@ internal sealed class RobotUsageProvider : IUsageProvider
     private readonly ConfigLocator _configLocator;
     private readonly HttpClient _httpClient;
     private readonly Func<DateTimeOffset> _clock;
+    private readonly UsdJpyRate _usdJpy = new();
     private readonly object _gate = new();
     private OpenAIResult _openAi = new(FetchState.NotFetched, null, null, null);
     private GeminiResult _gemini = new(FetchState.NotFetched, null, null, default, null);
@@ -57,6 +57,7 @@ internal sealed class RobotUsageProvider : IUsageProvider
         var utc = now.UtcDateTime;
         var monthStart = new DateTimeOffset(utc.Year, utc.Month, 1, 0, 0, 0, TimeSpan.Zero);
 
+        await _usdJpy.RefreshAsync(_httpClient, Path.Combine(_configLocator.Resolve().ConfigDirectory, UsdJpyRate.CacheFileName), now, cancellationToken);
         await FetchOpenAIAsync(config?.GetProvider("openai"), now, monthStart, cancellationToken);
         await FetchGeminiAsync(config?.GetProvider(ProviderId), now, monthStart, cancellationToken);
         return Current(now);
@@ -162,6 +163,7 @@ internal sealed class RobotUsageProvider : IUsageProvider
             g = _gemini;
         }
 
+        var usdJpy = _usdJpy.Value;
         if (g.State == FetchState.NotConfigured && o.State == FetchState.NotConfigured)
         {
             return new ProviderSnapshot(ProviderId, DisplayName, ProviderStatus.Unavailable, "Google の請求の設定も OpenAI の鍵もありません", "",
@@ -175,14 +177,14 @@ internal sealed class RobotUsageProvider : IUsageProvider
         }
 
         // 失敗でも、残した額があれば出す。「今日」に入れるのは、その額を取った日（UTC）のうちだけ
-        double? geminiYen = g.Cost is null ? null : GeminiYen(g.Cost.MonthCost, g.Cost.Currency);
+        double? geminiYen = g.Cost is null ? null : GeminiYen(g.Cost.MonthCost, g.Cost.Currency, usdJpy);
         double geminiToday = g.Cost is not null && g.FetchedAt.UtcDateTime.Date == now.UtcDateTime.Date
-            ? GeminiYen(g.Cost.TodayCost, g.Cost.Currency)
+            ? GeminiYen(g.Cost.TodayCost, g.Cost.Currency, usdJpy)
             : 0;
         var gotCost = o.State == FetchState.Fetched && o.Cost is not null;
-        double? gptYen = gotCost ? (double)(o.Cost!.TotalCost * UsdJpy) : null;
+        double? gptYen = gotCost ? (double)(o.Cost!.TotalCost * usdJpy) : null;
         var total = (geminiYen ?? 0) + (gptYen ?? 0);
-        var today = geminiToday + (gotCost ? (double)(o.Cost!.TodayCost * UsdJpy) : 0);
+        var today = geminiToday + (gotCost ? (double)(o.Cost!.TodayCost * usdJpy) : 0);
 
         var geminiText = geminiYen is double gy ? Yen(gy) : StateText(g.State);
         var gptText = gptYen is double py ? Yen(py) : StateText(o.State);
@@ -195,8 +197,8 @@ internal sealed class RobotUsageProvider : IUsageProvider
         var windows = new List<UsageWindow>
         {
             new("今月の合計", totalSummary, null, total / MonthlyLimitYen * 100, WindowKind.RobotTotal, Yen(total), geminiYen is null && gptYen is null ? null : total),
-            GeminiWindow(g, geminiYen, total),
-            GptWindow(o, gptYen, total)
+            GeminiWindow(g, geminiYen, total, usdJpy),
+            GptWindow(o, gptYen, total, usdJpy)
         };
 
         var failed = g.State == FetchState.Failed || o.State == FetchState.Failed;
@@ -215,8 +217,8 @@ internal sealed class RobotUsageProvider : IUsageProvider
         _ => "確認中"
     };
 
-    private static double GeminiYen(decimal amount, string currency) =>
-        currency == "USD" ? (double)(amount * UsdJpy) : (double)amount;
+    private static double GeminiYen(decimal amount, string currency, decimal usdJpy) =>
+        currency == "USD" ? (double)(amount * usdJpy) : (double)amount;
 
     private void RememberOpenAI(OpenAIResult result)
     {
@@ -234,7 +236,7 @@ internal sealed class RobotUsageProvider : IUsageProvider
         }
     }
 
-    private static UsageWindow GeminiWindow(GeminiResult g, double? yen, double total)
+    private static UsageWindow GeminiWindow(GeminiResult g, double? yen, double total, decimal usdJpy)
     {
         const string Name = "Gemini（Google）";
         var failedText = "Google の取得に失敗: " + g.Error;
@@ -242,7 +244,7 @@ internal sealed class RobotUsageProvider : IUsageProvider
         {
             var summary = g.State == FetchState.Failed ? failedText
                 : g.Cost!.Currency == "USD"
-                    ? $"Google の請求 ${g.Cost.MonthCost.ToString("0.00", CultureInfo.InvariantCulture)} × {UsdJpy.ToString("0", CultureInfo.InvariantCulture)} 円（半日〜1 日遅れ）"
+                    ? $"Google の請求 ${g.Cost.MonthCost.ToString("0.00", CultureInfo.InvariantCulture)} × {usdJpy.ToString("0", CultureInfo.InvariantCulture)} 円（半日〜1 日遅れ）"
                     : "Google の請求（半日〜1 日遅れ）";
             return new UsageWindow(Name, summary, null, Share(value, total), WindowKind.RobotPart, Yen(value), value);
         }
@@ -259,13 +261,13 @@ internal sealed class RobotUsageProvider : IUsageProvider
     // 合計に占める割合（%）。合計が 0 なら 0
     private static double Share(double value, double total) => total == 0 ? 0 : value / total * 100;
 
-    private static UsageWindow GptWindow(OpenAIResult o, double? yen, double total)
+    private static UsageWindow GptWindow(OpenAIResult o, double? yen, double total, decimal usdJpy)
     {
         const string Name = "GPT（OpenAI）";
         if (yen is double value)
         {
             var dollars = o.Cost!.TotalCost.ToString("0.00", CultureInfo.InvariantCulture);
-            var rate = UsdJpy.ToString("0", CultureInfo.InvariantCulture);
+            var rate = usdJpy.ToString("0", CultureInfo.InvariantCulture);
             return new UsageWindow(Name, $"OpenAI の請求 ${dollars} × {rate} 円" + TokenText(o.Usage?.InputTokens, o.Usage?.OutputTokens),
                 null, Share(value, total), WindowKind.RobotPart, Yen(value), value);
         }
