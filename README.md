@@ -20,7 +20,7 @@ After launch, AIUsageTray appears in the Windows notification area. Right-click 
 ## Providers
 
 - Codex was removed on 2026-12-21. ChatGPT and Codex now share one usage allowance, and the local Codex session logs cannot show it correctly. A `codex` entry in an existing config is ignored.
-- ChatGPT: reads the allowance shared by ChatGPT and Codex with the Codex login (`%USERPROFILE%\.codex\auth.json`, or `auth.json` under `CODEX_HOME`) from `chatgpt.com/backend-api/wham/usage`. This is not a published API, so it may stop working. The figures appear only on the desk gauge. The app never modifies the login file. Set `providers[].enabled` to `false` for id `chatgpt` to turn it off.
+- ChatGPT: reads the allowance shared by ChatGPT and Codex with the Codex login (`%USERPROFILE%\.codex\auth.json`, or `auth.json` under `CODEX_HOME`) from `chatgpt.com/backend-api/wham/usage`. This is not a published API, so it may stop working. The figures appear on the PC and on the desk gauge. On the PC they are a `GPT` row in the compact view and a GPT card in the full overview. The other providers do not wait for this fetch. The GPT row keeps its previous figures (`確認中` the first time) until the new ones arrive. The tray icon gets no extra bar. The app never modifies the login file. Set `providers[].enabled` to `false` for id `chatgpt` to turn it off.
 - Claude: checks `claude --version` and common Claude config locations. Missing CLI/config is reported without crashing the app.
 - Claude local usage: scans recent `.jsonl` project logs under `%CLAUDE_CONFIG_DIR%\projects`, `%USERPROFILE%\.config\claude\projects`, `%USERPROFILE%\.claude\projects`, and `%USERPROFILE%\.pi\agent\sessions`.
 - OpenAI: uses `OPENAI_ADMIN_KEY` first, then compatible config `providers[].apiKey` for provider `openai`. When configured, it calls the OpenAI Admin API costs and completions usage endpoints and displays only aggregate totals.
@@ -57,7 +57,7 @@ The app reads provider settings from config but does not print, log, or write se
 - The default compact view is a small strip: one Claude row, one column per quota (five-hour, weekly, and each model-specific weekly window such as Fable), each with used percent, time until reset (`2:59` under a day, `2日14h` otherwise), and a thin bar. Hover a cell for the exact reset time.
 - When the Robot provider is on, the compact view gets one more column, `ロボット今月`: this month's rough yen total against the 3,000 yen limit, with a thin bar. Hover the column for the breakdown (Gemini, GPT, today).
 - The full overview also gets a Robot card (this month's total, the Gemini part and the GPT part).
-- Double-click the window (or right-click → `詳細表示`) for the full overview; `縮小表示` returns. Double-clicking the `ロボット今月` column opens the Robot card; double-clicking anywhere else opens the Claude card. Drag anywhere in the compact view to move it.
+- Double-click the window (or right-click → `詳細表示`) for the full overview; `縮小表示` returns. The cards are Claude, GPT, then Robot. Double-clicking the `GPT` row opens the GPT card. The `ロボット今月` column on the first row opens the Robot card. Anywhere else opens the Claude card. Drag anywhere in the compact view to move it.
 - Claude continues to use the existing OAuth usage client. If its login has expired, sign in through Claude Code and refresh this app.
 - The glass appearance uses layered gradients and translucent cards; it does not blur the desktop behind the window.
 

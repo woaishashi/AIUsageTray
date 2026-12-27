@@ -17,7 +17,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly ProviderCoordinator _providerCoordinator;
     private readonly ConfigLocator _configLocator;
     private readonly DeviceGaugeLink _gaugeLink = new();
-    // 残量計へ送るためだけの提供元。PC の画面に出さないので BuildProviders には入れない
+    // ChatGPT と Codex の共用枠。ほかの提供元の表示を待たせないよう、BuildProviders には入れず後から足す
     private readonly IUsageProvider? _chatGptProvider;
     private System.Windows.Forms.Timer? _autoRefreshTimer;
     private System.Windows.Forms.Timer? _resetNotificationTimer;
@@ -74,9 +74,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
             OpenConfigFolder,
             ExitApplication);
 
-        _snapshots = providers
-            .Select(provider => ProviderSnapshot.Pending(provider.Id, provider.DisplayName))
-            .ToArray();
+        _snapshots = WithChatGptForScreen(
+            providers.Select(provider => ProviderSnapshot.Pending(provider.Id, provider.DisplayName)).ToArray(),
+            _chatGptProvider, _snapshots);
 
         SetTrayIcon(_snapshots);
         UpdateProvidersMenu(_snapshots);
@@ -151,7 +151,26 @@ internal sealed class TrayApplicationContext : ApplicationContext
     internal static IUsageProvider? BuildChatGptProvider(ConfigLocator configLocator, HttpClient httpClient) =>
         IsChatGptEnabled(configLocator) ? new ChatGptUsageProvider(httpClient) : null;
 
-    /// <summary>残量計へ渡す一覧。PC の画面に出す一覧に ChatGPT を足す。</summary>
+    /// <summary>
+    /// ChatGPT の取得が済むまで画面に出す一覧。ChatGPT の欄は前の値のままにし、まだ無ければ「確認中」にする。
+    /// </summary>
+    internal static IReadOnlyList<ProviderSnapshot> WithChatGptForScreen(
+        IReadOnlyList<ProviderSnapshot> snapshots, IUsageProvider? chatGpt, IReadOnlyList<ProviderSnapshot> previous)
+    {
+        if (chatGpt is null)
+        {
+            return snapshots;
+        }
+
+        return [.. snapshots, previous.FirstOrDefault(snapshot => snapshot.ProviderId == chatGpt.Id)
+            ?? ProviderSnapshot.Pending(chatGpt.Id, chatGpt.DisplayName)];
+    }
+
+    /// <summary>通知領域のアイコンの棒にする提供元。棒は増やさないので、ロボットと ChatGPT は除く。</summary>
+    internal static IReadOnlyList<ProviderSnapshot> ForTrayIcon(IReadOnlyList<ProviderSnapshot> snapshots) =>
+        snapshots.Where(s => s.ProviderId is not RobotUsageProvider.ProviderId and not ChatGptUsageProvider.ProviderId).ToArray();
+
+    /// <summary>ChatGPT を足した一覧。残量計と、PC の画面の両方に渡す。</summary>
     internal static async Task<IReadOnlyList<ProviderSnapshot>> WithGaugeExtrasAsync(
         IReadOnlyList<ProviderSnapshot> snapshots, IUsageProvider? chatGpt, CancellationToken cancellationToken)
     {
@@ -186,9 +205,23 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
     }
 
-    // 画面の更新は ChatGPT の取得を待たない
+    // 画面の更新は ChatGPT の取得を待たない。取得が済んだら、残量計へ送り、画面の GPT の欄も新しくする
     private Task UpdateGaugeAsync(IReadOnlyList<ProviderSnapshot> snapshots, CancellationToken cancellationToken) =>
-        SendToGaugeAsync(snapshots, _chatGptProvider, _gaugeLink.Update, cancellationToken);
+        SendToGaugeAsync(snapshots, _chatGptProvider, full =>
+        {
+            _gaugeLink.Update(full);
+            ShowSnapshots(full);
+        }, cancellationToken);
+
+    private void ShowSnapshots(IReadOnlyList<ProviderSnapshot> snapshots)
+    {
+        _snapshots = snapshots;
+        UpdateProvidersMenu(_snapshots);
+        SetTrayIcon(_snapshots);
+        UpdateTrayText(_snapshots);
+        _statusForm.SetSnapshots(_snapshots, UiText.Refreshed);
+        CheckResetNotifications();
+    }
 
     private async Task RefreshProvidersAsync()
     {
@@ -209,13 +242,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         try
         {
-            _snapshots = await _providerCoordinator.RefreshAllAsync(_refreshCancellation.Token);
-            UpdateProvidersMenu(_snapshots);
-            SetTrayIcon(_snapshots);
-            UpdateTrayText(_snapshots);
-            _statusForm.SetSnapshots(_snapshots, UiText.Refreshed);
-            CheckResetNotifications();
-            _ = UpdateGaugeAsync(_snapshots, _refreshCancellation.Token);
+            var fresh = await _providerCoordinator.RefreshAllAsync(_refreshCancellation.Token);
+            ShowSnapshots(WithChatGptForScreen(fresh, _chatGptProvider, _snapshots));
+            _ = UpdateGaugeAsync(fresh, _refreshCancellation.Token);
         }
         catch (OperationCanceledException)
         {
@@ -374,8 +403,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private void SetTrayIcon(IReadOnlyList<ProviderSnapshot> snapshots)
     {
         var oldIcon = _trayIcon;
-        // 通知領域のアイコンの棒は増やさない。ロボットは除く
-        _trayIcon = TrayIconRenderer.Create(snapshots.Where(s => s.ProviderId != RobotUsageProvider.ProviderId).ToArray());
+        _trayIcon = TrayIconRenderer.Create(ForTrayIcon(snapshots));
         _notifyIcon.Icon = _trayIcon;
         oldIcon?.Dispose();
     }
