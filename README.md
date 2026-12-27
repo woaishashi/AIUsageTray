@@ -20,6 +20,7 @@ After launch, AIUsageTray appears in the Windows notification area. Right-click 
 ## Providers
 
 - Codex was removed on 2026-12-21. ChatGPT and Codex now share one usage allowance, and the local Codex session logs cannot show it correctly. A `codex` entry in an existing config is ignored.
+- ChatGPT: reads the allowance shared by ChatGPT and Codex with the Codex login (`%USERPROFILE%\.codex\auth.json`, or `auth.json` under `CODEX_HOME`) from `chatgpt.com/backend-api/wham/usage`. This is not a published API, so it may stop working. The figures appear only on the desk gauge. The app never modifies the login file. Set `providers[].enabled` to `false` for id `chatgpt` to turn it off.
 - Claude: checks `claude --version` and common Claude config locations. Missing CLI/config is reported without crashing the app.
 - Claude local usage: scans recent `.jsonl` project logs under `%CLAUDE_CONFIG_DIR%\projects`, `%USERPROFILE%\.config\claude\projects`, `%USERPROFILE%\.claude\projects`, and `%USERPROFILE%\.pi\agent\sessions`.
 - OpenAI: uses `OPENAI_ADMIN_KEY` first, then compatible config `providers[].apiKey` for provider `openai`. When configured, it calls the OpenAI Admin API costs and completions usage endpoints and displays only aggregate totals.
@@ -59,11 +60,13 @@ The app reads provider settings from config but does not print, log, or write se
 
 ## Desk gauge (Arduino UNO + round LCD)
 
-- When an Arduino UNO running `device/firmware` is plugged in over USB, AIUsageTray sends the used percent of the five-hour and weekly quota (the same figure the app shows) for Claude to it after every refresh and every 30 seconds. Nothing happens when no Arduino is connected.
+- When an Arduino UNO running `device/firmware` is plugged in over USB, AIUsageTray sends the Claude, GPT (the ChatGPT and Codex shared allowance), Fable and robot figures to it after every refresh and every 30 seconds. Percentages are the used share, the same figure the app shows. Nothing happens when no Arduino is connected.
 - The port is found by the Arduino USB ID. Set `AIUSAGETRAY_GAUGE_PORT` (for example `COM8`) to choose one explicitly, such as for a clone board.
 - Wiring is in `device/完成図.html`. Build and upload the firmware with PlatformIO: `pio run -d device/firmware -t upload`. Exit AIUsageTray first, because it keeps the port open.
-- The line keeps its six-value format (`U,<5h used>,<minutes to reset>,<weekly used>,-1,-1,-1`); the last three were Codex and are always `-1`, so an older firmware keeps working.
-- The gauge shows only the Claude screen. The ultrasonic sensor is no longer used (2026-12-21).
+- The line has ten values: `U,<Claude 5h used>,<Claude minutes to reset>,<Claude weekly used>,<GPT 5h used>,<GPT minutes to reset>,<GPT weekly used>,<Fable weekly used>,<robot yen this month>,<Gemini yen>,<OpenAI API yen>`. A value that is not known is `-1`. The line is at most 51 characters.
+- The gauge has three screens (CLAUDE, GPT, ROBOT); hold a hand over the ultrasonic sensor (Trig on pin 3, Echo on pin 2) to switch. A hand counts when it is closer than 12 cm. If something near the sensor (a keyboard, the desk) keeps reflecting at a short distance, the gauge learns that distance after about three seconds and then needs the hand to be at least 3 cm closer than it. Take the hand away before the next switch.
+- CLAUDE shows the five-hour quota (outer ring, large number, time to reset) and, on the second line, the weekly quota (`7d`) and the Fable weekly quota (`Fb`). GPT shows the same for the ChatGPT and Codex shared allowance. ROBOT shows this month's yen (the ring is the share of the 3,000 yen limit) and the Gemini (`G`) and OpenAI API (`O`) parts; a part of 1,000 yen or more is shown in thousands (`2k`).
+- For checking over the serial port (115200 bps): `D` returns the measured distance and the current threshold, `N` moves to the next screen, `P` reads the sensor pins.
 - A window whose reset time has passed is sent as 0% used until the next fetch.
 
 ## Verification

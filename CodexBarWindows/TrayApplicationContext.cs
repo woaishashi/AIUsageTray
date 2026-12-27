@@ -17,6 +17,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly ProviderCoordinator _providerCoordinator;
     private readonly ConfigLocator _configLocator;
     private readonly DeviceGaugeLink _gaugeLink = new();
+    // 残量計へ送るためだけの提供元。PC の画面に出さないので BuildProviders には入れない
+    private readonly IUsageProvider? _chatGptProvider;
     private System.Windows.Forms.Timer? _autoRefreshTimer;
     private System.Windows.Forms.Timer? _resetNotificationTimer;
     private readonly Dictionary<string, DateTimeOffset> _notifiedResetKeys = new(StringComparer.Ordinal);
@@ -35,6 +37,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         var providers = BuildProviders(_configLocator, httpClient);
         _providerCoordinator = new ProviderCoordinator(providers);
+        _chatGptProvider = BuildChatGptProvider(_configLocator, httpClient);
 
         _showStatusItem = new ToolStripMenuItem(UiText.ShowStatus, null, (_, _) => ShowStatusWindow());
         _refreshItem = new ToolStripMenuItem(UiText.Refresh, null, (_, _) => _ = RefreshProvidersAsync());
@@ -142,6 +145,51 @@ internal sealed class TrayApplicationContext : ApplicationContext
         return providers;
     }
 
+    internal static bool IsChatGptEnabled(ConfigLocator configLocator) =>
+        configLocator.Resolve().Config?.GetProvider(ChatGptUsageProvider.ProviderId)?.Enabled ?? true;
+
+    internal static IUsageProvider? BuildChatGptProvider(ConfigLocator configLocator, HttpClient httpClient) =>
+        IsChatGptEnabled(configLocator) ? new ChatGptUsageProvider(httpClient) : null;
+
+    /// <summary>残量計へ渡す一覧。PC の画面に出す一覧に ChatGPT を足す。</summary>
+    internal static async Task<IReadOnlyList<ProviderSnapshot>> WithGaugeExtrasAsync(
+        IReadOnlyList<ProviderSnapshot> snapshots, IUsageProvider? chatGpt, CancellationToken cancellationToken)
+    {
+        if (chatGpt is null)
+        {
+            return snapshots;
+        }
+
+        ProviderSnapshot extra;
+        try
+        {
+            extra = await chatGpt.FetchAsync(cancellationToken);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            extra = ProviderSnapshot.Error(chatGpt.Id, chatGpt.DisplayName, ex);
+        }
+
+        return [.. snapshots, extra];
+    }
+
+    internal static async Task SendToGaugeAsync(IReadOnlyList<ProviderSnapshot> snapshots, IUsageProvider? chatGpt,
+        Action<IReadOnlyList<ProviderSnapshot>> send, CancellationToken cancellationToken)
+    {
+        try
+        {
+            send(await WithGaugeExtrasAsync(snapshots, chatGpt, cancellationToken));
+        }
+        catch (OperationCanceledException)
+        {
+            // 次の更新が始まった・終了した。残量計は前の値のまま
+        }
+    }
+
+    // 画面の更新は ChatGPT の取得を待たない
+    private Task UpdateGaugeAsync(IReadOnlyList<ProviderSnapshot> snapshots, CancellationToken cancellationToken) =>
+        SendToGaugeAsync(snapshots, _chatGptProvider, _gaugeLink.Update, cancellationToken);
+
     private async Task RefreshProvidersAsync()
     {
         if (_isRefreshing)
@@ -166,8 +214,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
             SetTrayIcon(_snapshots);
             UpdateTrayText(_snapshots);
             _statusForm.SetSnapshots(_snapshots, UiText.Refreshed);
-            _gaugeLink.Update(_snapshots);
             CheckResetNotifications();
+            _ = UpdateGaugeAsync(_snapshots, _refreshCancellation.Token);
         }
         catch (OperationCanceledException)
         {

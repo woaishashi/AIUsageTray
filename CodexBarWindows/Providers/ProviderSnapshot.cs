@@ -28,7 +28,8 @@ internal sealed record UsageWindow(
     DateTimeOffset? ResetsAt = null,
     double? UsedPercent = null,
     string Kind = WindowKind.Info,
-    string? Value = null);
+    string? Value = null,
+    double? Amount = null);   // 額（円）。ロボットの窓だけが入れる
 
 internal sealed record ProviderSnapshot(
     string ProviderId,

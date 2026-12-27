@@ -43,15 +43,15 @@ internal static class Program
             now, "Max", "過去30日: 4.5M トークン");
 
         // 残量計（丸型LCD）へ送る1行
-        Check(GaugeLine.Build([codex, claude], now) == "U,24,180,45,-1,-1,-1", "gauge line: Claude used percent and reset minutes; Codex fields are always unknown");
-        Check(GaugeLine.Build([], now) == "U,-1,-1,-1,-1,-1,-1", "gauge line: no providers is all unknown");
-        Check(GaugeLine.Build([ProviderSnapshot.Error("claude", "Claude", new Exception("x"))], now) == "U,-1,-1,-1,-1,-1,-1", "gauge line: failed fetch is unknown, not zero");
+        Check(GaugeLine.Build([codex, claude], now) == "U,24,180,45,-1,-1,-1,-1,-1,-1,-1", "gauge line: Claude used percent and reset minutes; a codex snapshot is ignored");
+        Check(GaugeLine.Build([], now) == "U,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1", "gauge line: no providers is all unknown");
+        Check(GaugeLine.Build([ProviderSnapshot.Error("claude", "Claude", new Exception("x"))], now) == "U,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1", "gauge line: failed fetch is unknown, not zero");
         ProviderSnapshot claudePastReset = new("claude", "Claude", ProviderStatus.Available, "", "",
             [new("セッション", "", now.AddMinutes(-10), 80, WindowKind.Session), new("週間", "", now.AddDays(2), 99.5, WindowKind.Weekly)], now);
-        Check(GaugeLine.Build([claudePastReset], now) == "U,0,-1,100,-1,-1,-1", "gauge line: window past its reset counts as unused; used rounds like the app");
+        Check(GaugeLine.Build([claudePastReset], now) == "U,0,-1,100,-1,-1,-1,-1,-1,-1,-1", "gauge line: window past its reset counts as unused; used rounds like the app");
         ProviderSnapshot claudeSoon = new("claude", "Claude", ProviderStatus.Available, "", "",
             [new("セッション", "", now.AddSeconds(90), 150, WindowKind.Session)], now);
-        Check(GaugeLine.Build([claudeSoon], now) == "U,100,2,-1,-1,-1,-1", "gauge line: over 100% used clamps to 100; reset minutes round up");
+        Check(GaugeLine.Build([claudeSoon], now) == "U,100,2,-1,-1,-1,-1,-1,-1,-1,-1", "gauge line: over 100% used clamps to 100; reset minutes round up");
 
         if (args.Contains("--live"))
         {
@@ -59,6 +59,10 @@ internal static class Program
             claude = new ClaudeUsageProvider(http).FetchAsync(default).GetAwaiter().GetResult();
             Console.WriteLine(JsonSerializer.Serialize(new { claude.ProviderId, claude.Status, claude.Plan, claude.Windows }));
             Check(claude.Windows.Any(w => w.Kind == WindowKind.Weekly), "live Claude weekly quota");
+            // 実物の Codex のログインで ChatGPT の枠を読み、残量計へ送る 1 行を出す（数字だけ。メールなどは出さない）
+            var chatGptLive = new ChatGptUsageProvider(http).FetchAsync(default).GetAwaiter().GetResult();
+            Console.WriteLine("live gauge line: " + GaugeLine.Build([claude, chatGptLive], DateTimeOffset.Now));
+            Check(chatGptLive.Windows.Any(w => w.Kind == WindowKind.Session), "live ChatGPT five-hour quota");
         }
         Directory.CreateDirectory(".tmp");
         using var form = new PopoverView(() => { }, () => { }, () => { });
@@ -105,7 +109,324 @@ internal static class Program
         RobotProviderChecks();
         ProviderOrderChecks();
         RobotViewChecks(claude, now);
+        GaugeLineChecks(T0);
+        ChatGptChecks();
+        GaugeExtrasChecks(claude);
         Console.WriteLine($"{_checks} checks passed.");
+    }
+
+    // ---- 残量計の1行（GPT・Fable・ロボットの欄） ----
+    private static ProviderSnapshot Snap(string id, DateTimeOffset now, params UsageWindow[] windows) =>
+        new(id, id, ProviderStatus.Available, "", "", windows, now);
+
+    private static void GaugeLineChecks(DateTimeOffset now)
+    {
+        string[] Fields(params ProviderSnapshot[] snapshots) => GaugeLine.Build(snapshots, now).Split(',');
+
+        ProviderSnapshot Claude(params UsageWindow[] models) => Snap("claude", now,
+            [new("セッション", "", now.AddHours(3), 24, WindowKind.Session), new("週間", "", now.AddDays(4), 45, WindowKind.Weekly), .. models]);
+        var sonnet = new UsageWindow("週間 (Sonnet)", "", now.AddDays(4), 12, WindowKind.ModelWeekly);
+
+        var chatgpt = Snap("chatgpt", now,
+            new("5時間", "", now.AddSeconds(36 * 60 + 4), 5, WindowKind.Session), new("週間", "", now.AddDays(6), 3, WindowKind.Weekly));
+        var g1 = GaugeLine.Build([Claude(sonnet, new UsageWindow("週間 (Fable)", "", now.AddDays(4), 67, WindowKind.ModelWeekly)), chatgpt], now);
+        Check(g1 == "U,24,180,45,5,37,3,67,-1,-1,-1", "gauge G1: Claude, ChatGPT and Fable values are sent");
+
+        var g2 = Fields(Claude(sonnet, new UsageWindow("週間 (Opus)", "", now.AddDays(4), 67, WindowKind.ModelWeekly)));
+        Check(g2[7] == "-1", "gauge G2: without a Fable window the Fable field is unknown");
+
+        var g3 = Fields(Claude(sonnet, new UsageWindow("週間 (FABLE 5)", "", now.AddDays(4), 88.5, WindowKind.ModelWeekly)));
+        Check(g3[7] == "89", "gauge G3: the Fable window is found whatever the case of its name");
+
+        var g4 = Fields(Claude(new UsageWindow("週間 (Fable)", "", now.AddMinutes(-10), 80, WindowKind.ModelWeekly)));
+        Check(g4[7] == "0", "gauge G4: a Fable window past its reset counts as unused");
+
+        var g5 = Fields(ProviderSnapshot.Error("chatgpt", "ChatGPT", new Exception("x")));
+        Check(string.Join(",", g5[4..7]) == "-1,-1,-1", "gauge G5: a failed ChatGPT fetch is unknown");
+
+        var g6 = Fields(Snap("chatgpt", now,
+            new("5時間", "", now.AddMinutes(-1), 90, WindowKind.Session), new("週間", "", now.AddDays(6), 100.4, WindowKind.Weekly)));
+        Check(string.Join(",", g6[4..7]) == "0,-1,100", "gauge G6: ChatGPT windows follow the same rules as Claude");
+
+        var g12 = Fields(Snap("codex", now,
+            new("5時間", "", now.AddHours(1), 50, WindowKind.Session), new("週間", "", now.AddDays(1), 60, WindowKind.Weekly)));
+        Check(string.Join(",", g12[4..7]) == "-1,-1,-1", "gauge G12: a codex snapshot does not fill the GPT fields");
+
+        var g14 = Fields(Claude(new UsageWindow("Fable の案内", "", null, 99, WindowKind.Info), new UsageWindow("週間 (Fable)", "", now.AddDays(4), 67, WindowKind.ModelWeekly)));
+        Check(g14[7] == "67", "gauge G14: only a model-weekly window fills the Fable field");
+
+        UsageWindow Total(double? amount) => new("今月の合計", "", null, null, WindowKind.RobotTotal, null, amount);
+        UsageWindow Part(string name, double? amount) => new(name, "", null, null, WindowKind.RobotPart, null, amount);
+        string Yen(params UsageWindow[] windows) => string.Join(",", Fields(Snap("robot", now, windows))[8..11]);
+
+        Check(Yen(Total(212.4), Part("Gemini（Google）", 180.5), Part("GPT（OpenAI）", 31.9)) == "212,181,32", "gauge G7: the robot's yen amounts are sent");
+        Check(Yen(Total(180), Part("Gemini（Google）", 180), Part("GPT（OpenAI）", null)) == "180,180,-1", "gauge G8: a part without an amount is unknown");
+        Check(Yen(Part("Gemini（Google）", 180), Part("GPT（OpenAI）", 32), Total(212)) == "212,180,32", "gauge G15: the robot windows are found whatever their order");
+        foreach (var amount in new[] { 99999.4, 99999.5, 123456d })
+            Check(Yen(Total(amount)) == "99999,-1,-1", $"gauge G9: {amount.ToString(System.Globalization.CultureInfo.InvariantCulture)} yen clamps to 99999");
+        foreach (var (amount, expected) in new[] { (0.4, "0"), (0.5, "1"), (-3d, "0") })
+            Check(Yen(Total(amount)) == expected + ",-1,-1", $"gauge G10: {amount.ToString(System.Globalization.CultureInfo.InvariantCulture)} yen is sent as {expected}");
+        Check(Yen() == "-1,-1,-1", "gauge G11: a robot snapshot without windows is unknown");
+        Check(Yen(Total(null)) == "-1,-1,-1", "gauge G13: a total without an amount is unknown");
+    }
+
+    // ---- ChatGPT の枠（ChatGptUsageClient / ChatGptUsageProvider） ----
+    // 応答は決めた状態と本文。要求の URI・メソッド・ヘッダーを控える。実物の ChatGPT へは送らない
+    private sealed class FakeChatGpt : HttpMessageHandler
+    {
+        public readonly List<(Uri Uri, HttpMethod Method, Dictionary<string, string> Headers)> Requests = new();
+        public int Status = 200;
+        public string Body = ChatGptOk;
+        public Exception? Throws;
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requests.Add((request.RequestUri!, request.Method,
+                request.Headers.ToDictionary(h => h.Key, h => string.Join(",", h.Value), StringComparer.OrdinalIgnoreCase)));
+            if (Throws is not null) throw Throws;
+            return Task.FromResult(new HttpResponseMessage((System.Net.HttpStatusCode)Status)
+            {
+                Content = new StringContent(Body, Encoding.UTF8, "application/json")
+            });
+        }
+    }
+
+    private const string ChatGptOk = """{"plan_type":"plus","email":"someone@example.com","rate_limit":{"primary_window":{"used_percent":5,"limit_window_seconds":18000,"reset_at":1798377945},"secondary_window":{"used_percent":3,"limit_window_seconds":604800,"reset_at":1798939950}}}""";
+    private const string ChatGptAuthJson = """{"tokens":{"access_token":"tok-ABC123","account_id":"acc-1"}}""";
+
+    // 一時フォルダに認証ファイルを書いて 1 回取る。authJson が null ならファイルを置かない
+    private static ProviderSnapshot FetchChatGpt(FakeChatGpt fake, string? authJson = ChatGptAuthJson, CancellationToken cancellationToken = default)
+    {
+        ProviderSnapshot? result = null;
+        WithTempDir(dir =>
+        {
+            var path = Path.Combine(dir, "auth.json");
+            if (authJson is not null) File.WriteAllText(path, authJson);
+            using var http = new HttpClient(fake);
+            result = new ChatGptUsageProvider(http, path, () => T0).FetchAsync(cancellationToken).GetAwaiter().GetResult();
+        });
+        return result!;
+    }
+
+    private static void ChatGptChecks()
+    {
+        var fake = new FakeChatGpt();
+        var s = FetchChatGpt(fake);
+        Check(s.ProviderId == "chatgpt" && s.DisplayName == "ChatGPT" && s.Status == ProviderStatus.Available && s.RefreshedAt == T0, "chatgpt C1: id, name, status and time");
+        Check(s.Summary == "5時間 5% ／ 週間 3%" && s.Plan == "plus", "chatgpt C1: summary and plan");
+        Check(s.Windows.Count == 2
+              && s.Windows[0] == new UsageWindow("5時間", "5% 使用", DateTimeOffset.FromUnixTimeSeconds(1798377945), 5, WindowKind.Session)
+              && s.Windows[1] == new UsageWindow("週間", "3% 使用", DateTimeOffset.FromUnixTimeSeconds(1798939950), 3, WindowKind.Weekly),
+            "chatgpt C1: the two windows");
+
+        var (uri, method, headers) = fake.Requests.Single();
+        Check(method == HttpMethod.Get && uri.ToString() == "https://chatgpt.com/backend-api/wham/usage", "chatgpt C2: a GET to the usage address");
+        Check(headers["Authorization"] == "Bearer tok-ABC123" && headers["ChatGPT-Account-Id"] == "acc-1" && headers["User-Agent"] == "AIUsageTray" && headers["Accept"].Contains("application/json"),
+            "chatgpt C2: the four headers");
+
+        fake = new FakeChatGpt();
+        s = FetchChatGpt(fake, """{"tokens":{"access_token":"tok-ABC123"}}""");
+        Check(!fake.Requests.Single().Headers.ContainsKey("ChatGPT-Account-Id") && s.Status == ProviderStatus.Available, "chatgpt C3: without an account id the header is not sent");
+
+        bool NoLogin(ProviderSnapshot x, FakeChatGpt f) =>
+            x.Status == ProviderStatus.Unavailable && x.Summary == "Codex のログインがありません" && x.Windows.Count == 0 && f.Requests.Count == 0;
+        fake = new FakeChatGpt();
+        Check(NoLogin(FetchChatGpt(fake, null), fake), "chatgpt C4: no auth file, no request");
+        foreach (var (label, json) in new[] { ("not JSON", "not json"), ("no tokens", """{"other":1}"""), ("empty token", """{"tokens":{"access_token":""}}""") })
+        {
+            fake = new FakeChatGpt();
+            Check(NoLogin(FetchChatGpt(fake, json), fake), $"chatgpt C5: {label} counts as no login");
+        }
+
+        foreach (var status in new[] { 401, 403 })
+        {
+            s = FetchChatGpt(new FakeChatGpt { Status = status, Body = "{}" });
+            Check(s.Status == ProviderStatus.Unavailable && s.Summary == "Codex のログインが切れています（Codex を開くと戻ります）" && s.Windows.Count == 0,
+                $"chatgpt C6: HTTP {status} means the login has expired");
+        }
+
+        bool Failed(ProviderSnapshot x) => x.Status == ProviderStatus.Error && x.Summary == "ChatGPT の取得に失敗" && x.Windows.Count == 0;
+        s = FetchChatGpt(new FakeChatGpt { Status = 500, Body = "secret-body tok-ABC123" });
+        Check(Failed(s) && s.Details.Contains("500") && !s.Details.Contains("secret-body") && !s.Details.Contains("tok-ABC123"), "chatgpt C7: HTTP 500 shows the status, not the body");
+        s = FetchChatGpt(new FakeChatGpt { Throws = new HttpRequestException("boom tok-ABC123") });
+        Check(Failed(s) && !s.Details.Contains("tok-ABC123") && s.Details.Contains("[redacted]"), "chatgpt C8: the token is removed from the failure text");
+        var longToken = "tok-" + new string('x', 296);
+        s = FetchChatGpt(new FakeChatGpt { Throws = new HttpRequestException("boom " + longToken) },
+            "{\"tokens\":{\"access_token\":\"" + longToken + "\"}}");
+        Check(Failed(s) && !s.Details.Contains(new string('x', 10)), "chatgpt C8b: a long token leaves no head after the cut");
+        Check(Failed(FetchChatGpt(new FakeChatGpt { Body = "not json" })), "chatgpt C9: a body that is not JSON is an error");
+
+        string Win(string used, string? seconds = "18000", string? reset = "1798377945") =>
+            "{\"used_percent\":" + used + (seconds is null ? "" : ",\"limit_window_seconds\":" + seconds) + (reset is null ? "" : ",\"reset_at\":" + reset) + "}";
+        ProviderSnapshot Windows(string primary, string secondary) => FetchChatGpt(new FakeChatGpt
+        {
+            Body = "{\"plan_type\":\"plus\",\"rate_limit\":{\"primary_window\":" + primary + ",\"secondary_window\":" + secondary + "}}"
+        });
+        UsageWindow? Of(ProviderSnapshot x, string kind) => x.Windows.SingleOrDefault(w => w.Kind == kind);
+
+        s = Windows(Win("40", "604800"), Win("7"));
+        Check(Of(s, WindowKind.Session)?.UsedPercent == 7 && Of(s, WindowKind.Weekly)?.UsedPercent == 40, "chatgpt C10: the length decides the kind, not the order");
+
+        foreach (var (seconds, kind) in new[] { ("21600", WindowKind.Session), ("21601", WindowKind.Weekly) })
+        {
+            s = Windows(Win("1", seconds), "null");
+            Check(s.Windows.Count == 1 && s.Windows[0].Kind == kind, $"chatgpt C11: a window of {seconds} seconds is {kind}");
+        }
+
+        s = FetchChatGpt(new FakeChatGpt { Body = """{"plan_type":"plus","rate_limit":null}""" });
+        Check(s.Status == ProviderStatus.Available && s.Windows.Count == 0 && s.Summary == "5時間 — ／ 週間 —", "chatgpt C12: a null rate limit gives no window");
+        s = FetchChatGpt(new FakeChatGpt { Body = """{"plan_type":"plus"}""" });
+        Check(s.Status == ProviderStatus.Available && s.Windows.Count == 0, "chatgpt C12: a missing rate limit gives no window");
+        s = Windows(Win("5"), "null");
+        Check(s.Windows.Count == 1 && s.Windows[0].Kind == WindowKind.Session && s.Summary == "5時間 5% ／ 週間 —", "chatgpt C12: a null window is left out");
+        s = Windows(Win("\"5\""), Win("3", "604800"));
+        Check(s.Windows.Count == 1 && s.Windows[0].Kind == WindowKind.Weekly, "chatgpt C12: a used_percent that is text is left out");
+        s = Windows(Win("5", null), Win("3", "604800"));
+        Check(s.Windows.Count == 1 && s.Windows[0].Kind == WindowKind.Weekly, "chatgpt C12: a window without its length is left out");
+        s = Windows(Win("5", "\"18000\""), Win("3", "604800"));
+        Check(s.Windows.Count == 1 && s.Windows[0].Kind == WindowKind.Weekly, "chatgpt C12: a length that is text is left out");
+
+        foreach (var reset in new[] { null, "null" })
+        {
+            s = Windows(Win("5", reset: reset), "null");
+            Check(s.Windows.Count == 1 && s.Windows[0].ResetsAt is null && s.Windows[0].UsedPercent == 5, $"chatgpt C13: reset_at {reset ?? "missing"} keeps the used percent");
+        }
+
+        s = Windows(Win("5"), Win("9"));
+        Check(s.Windows.Count == 1 && s.Windows[0].UsedPercent == 5, "chatgpt C14: only the first window of a kind is used");
+
+        using (var cancelled = new CancellationTokenSource())
+        {
+            cancelled.Cancel();
+            var threw = false;
+            try { FetchChatGpt(new FakeChatGpt(), cancellationToken: cancelled.Token); }
+            catch (OperationCanceledException) { threw = true; }
+            Check(threw, "chatgpt C15: a cancelled token is rethrown");
+        }
+
+        s = FetchChatGpt(new FakeChatGpt { Throws = new TaskCanceledException("timeout") });
+        Check(Failed(s), "chatgpt C16: a timeout is an error");
+
+        s = Windows(Win("5.5"), Win("6.4", "604800"));
+        Check(s.Summary == "5時間 6% ／ 週間 6%", "chatgpt C17: the percent is rounded like the app");
+
+        WithTempDir(dir =>
+        {
+            WithEnv([("CODEX_HOME", dir)], () =>
+                Check(ChatGptUsageClient.DefaultAuthPath() == Path.Combine(dir, "auth.json"), "chatgpt C18: CODEX_HOME decides the auth file"));
+            WithEnv([("CODEX_HOME", null)], () =>
+                Check(ChatGptUsageClient.DefaultAuthPath() == Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex", "auth.json"),
+                    "chatgpt C18: without CODEX_HOME the auth file is under the user folder"));
+            // 場所を渡さない提供元は、CODEX_HOME の認証ファイルを読む
+            File.WriteAllText(Path.Combine(dir, "auth.json"), ChatGptAuthJson);
+            WithEnv([("CODEX_HOME", dir)], () =>
+            {
+                var sent = new FakeChatGpt();
+                using var http = new HttpClient(sent);
+                var fetched = new ChatGptUsageProvider(http).FetchAsync(default).GetAwaiter().GetResult();
+                Check(fetched.Status == ProviderStatus.Available && sent.Requests.Single().Headers["Authorization"] == "Bearer tok-ABC123",
+                    "chatgpt C18: a provider without a path reads the default auth file");
+            });
+        });
+
+        Check(!JsonSerializer.Serialize(FetchChatGpt(new FakeChatGpt())).Contains("someone@example.com"), "chatgpt C19: the email is not kept in the snapshot");
+
+        WithEnv([("CODEX_HOME", "   ")], () =>
+            Check(ChatGptUsageClient.DefaultAuthPath() == Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex", "auth.json"),
+                "chatgpt C20: a blank CODEX_HOME is ignored"));
+
+        WithTempDir(dir => Check(ChatGptUsageClient.ReadAuth(dir) is null, "chatgpt C21: a folder given as the auth file reads as no login"));
+
+        s = FetchChatGpt(new FakeChatGpt { Body = "[]" });
+        Check(s.Status == ProviderStatus.Available && s.Windows.Count == 0, "chatgpt C22: a response that is not an object gives no window");
+        fake = new FakeChatGpt();
+        Check(NoLogin(FetchChatGpt(fake, "[]"), fake), "chatgpt C22: an auth file that is not an object counts as no login");
+
+        s = Windows("\"x\"", Win("3", "604800"));
+        Check(s.Windows.Count == 1 && s.Windows[0].Kind == WindowKind.Weekly, "chatgpt C23: a window that is text is left out");
+
+        fake = new FakeChatGpt();
+        Check(NoLogin(FetchChatGpt(fake, """{"tokens":{"access_token":123}}"""), fake), "chatgpt C24: a token that is a number counts as no login");
+
+        fake = new FakeChatGpt();
+        FetchChatGpt(fake, """{"tokens":{"access_token":"tok-ABC123","account_id":""}}""");
+        Check(!fake.Requests.Single().Headers.ContainsKey("ChatGPT-Account-Id"), "chatgpt C25: an empty account id sends no header");
+
+        s = Windows(Win("5.5"), "null");
+        Check(s.Windows[0].UsedPercent == 5.5, "chatgpt C26: the snapshot keeps the unrounded percent");
+
+        s = FetchChatGpt(new FakeChatGpt { Throws = new HttpRequestException(new string('e', 400)) });
+        Check(s.Details == new string('e', 180), "chatgpt C27: a long failure text is cut for display");
+    }
+
+    // ---- 残量計へ渡す一覧と、ChatGPT を使うかどうか（TrayApplicationContext） ----
+    private sealed class StubProvider(Func<CancellationToken, ProviderSnapshot> fetch) : IUsageProvider
+    {
+        public string Id => "chatgpt";
+        public string DisplayName => "ChatGPT";
+        public Task<ProviderSnapshot> FetchAsync(CancellationToken cancellationToken) => Task.FromResult(fetch(cancellationToken));
+    }
+
+    private static void GaugeExtrasChecks(ProviderSnapshot claude)
+    {
+        IReadOnlyList<ProviderSnapshot> With(IUsageProvider? chatGpt, CancellationToken ct = default) =>
+            TrayApplicationContext.WithGaugeExtrasAsync([claude], chatGpt, ct).GetAwaiter().GetResult();
+
+        var list = With(null);
+        Check(list.Count == 1 && list[0] == claude, "gauge extras T1: without ChatGPT the list is unchanged");
+        list = With(new StubProvider(_ => Snap("chatgpt", T0)));
+        Check(list.Count == 2 && list[0] == claude && list[1].ProviderId == "chatgpt", "gauge extras T2: ChatGPT is added at the end");
+        list = With(new StubProvider(_ => throw new InvalidOperationException("x")));
+        Check(list.Count == 2 && list[1].ProviderId == "chatgpt" && list[1].Status == ProviderStatus.Error, "gauge extras T3: a failure becomes an error snapshot");
+
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        var threw = false;
+        try { With(new StubProvider(ct => throw new OperationCanceledException(ct)), cancelled.Token); }
+        catch (OperationCanceledException) { threw = true; }
+        Check(threw, "gauge extras T4: a cancel is rethrown");
+
+        var sent = new List<IReadOnlyList<ProviderSnapshot>>();
+        void Send(IUsageProvider? chatGpt, CancellationToken ct = default)
+        {
+            sent.Clear();
+            TrayApplicationContext.SendToGaugeAsync([claude], chatGpt, sent.Add, ct).GetAwaiter().GetResult();
+        }
+
+        Send(new StubProvider(_ => Snap("chatgpt", T0)));
+        Check(sent.Count == 1 && sent[0].Count == 2 && sent[0][0] == claude && sent[0][1].ProviderId == "chatgpt", "gauge send T8a: the list with ChatGPT is sent once");
+        Send(null);
+        Check(sent.Count == 1 && sent[0].Count == 1 && sent[0][0] == claude, "gauge send T8b: without ChatGPT the list is still sent");
+        Exception? escaped = null;
+        try { Send(new StubProvider(ct => throw new OperationCanceledException(ct)), cancelled.Token); }
+        catch (Exception ex) { escaped = ex; }
+        Check(escaped is null && sent.Count == 0, "gauge send T8c: a cancel sends nothing and does not escape");
+        Send(new StubProvider(_ => throw new InvalidOperationException("x")));
+        Check(sent.Count == 1 && sent[0].Count == 2 && sent[0][1].Status == ProviderStatus.Error, "gauge send T8d: a failure is sent as an error snapshot");
+
+        WithTempDir(dir =>
+        {
+            var path = Path.Combine(dir, "config.json");
+            WithEnv([("CODEXBAR_CONFIG", path)], () =>
+            {
+                using var http = new HttpClient();
+                File.WriteAllText(path, """{"version":1,"providers":[{"id":"claude","enabled":true}]}""");
+                Check(TrayApplicationContext.BuildProviders(new ConfigLocator(), http).All(p => p.Id != "chatgpt"), "gauge extras T5: ChatGPT is not among the providers shown on the PC");
+                Check(TrayApplicationContext.IsChatGptEnabled(new ConfigLocator()), "gauge extras T6: ChatGPT is on when the config does not name it");
+                foreach (var enabled in new[] { false, true })
+                {
+                    File.WriteAllText(path, "{\"version\":1,\"providers\":[{\"id\":\"chatgpt\",\"enabled\":" + (enabled ? "true" : "false") + "}]}");
+                    Check(TrayApplicationContext.IsChatGptEnabled(new ConfigLocator()) == enabled, $"gauge extras T6: enabled {enabled} is followed");
+                }
+
+                File.WriteAllText(path, """{"version":1,"providers":[{"id":"claude","enabled":true}]}""");
+                Check(TrayApplicationContext.BuildChatGptProvider(new ConfigLocator(), http)?.Id == "chatgpt", "gauge extras T7: a ChatGPT provider is made when the config does not name it");
+                File.WriteAllText(path, """{"version":1,"providers":[{"id":"chatgpt","enabled":false}]}""");
+                Check(TrayApplicationContext.BuildChatGptProvider(new ConfigLocator(), http) is null, "gauge extras T7: no ChatGPT provider when it is turned off");
+                File.WriteAllText(path, """{"version":1,"providers":[{"id":"chatgpt","enabled":true}]}""");
+                Check(TrayApplicationContext.BuildChatGptProvider(new ConfigLocator(), http)?.Id == "chatgpt", "gauge extras T7: a ChatGPT provider is made when it is turned on");
+            });
+        });
     }
 
     // ---- F. 画面（PopoverView・StatusForm） ----
@@ -851,6 +1172,7 @@ internal static class Program
             var w2 = s.Windows[2];
             Check(w2.Name == "GPT（OpenAI）" && w2.Value == "¥62" && w2.Kind == WindowKind.RobotPart && Near(w2.UsedPercent!.Value, 29.08, 0.01), "robot provider H1: GPT window");
             Check(w2.Summary == "OpenAI の請求 $0.41 × 150 円 · 入力 310K ／ 出力 22K", "robot provider H1: GPT window summary");
+            Check(Near(w0.Amount!.Value, 211.5) && Near(w1.Amount!.Value, 150) && Near(w2.Amount!.Value, 61.5), "robot amount R1: the unrounded yen of total, Gemini and GPT");
             Check(net.OpenAI.Requests.Count == 2 && net.OpenAI.Requests.All(r => r.Authorization == "Bearer test-admin-key") && net.OpenAI.Requests.All(r => r.Uri.Query.Contains("start_time=1796083200")),
                 "robot provider H1: two OpenAI requests with the key and the start of the month");
             // 通信しない更新
@@ -871,6 +1193,7 @@ internal static class Program
             Check(s.Windows[0].Summary == "今日 ¥15\u3000／\u3000上限まで ¥2,850", "robot provider H2: total window summary");
             Check(s.Windows[2].Value == "—" && s.Windows[2].UsedPercent is null && s.Windows[2].Summary == "管理用の鍵（OPENAI_ADMIN_KEY）が未設定" && net.OpenAI.Requests.Count == 0,
                 "robot provider H2: GPT is not configured and not called");
+            Check(s.Windows[2].Amount is null && Near(s.Windows[0].Amount!.Value, 150), "robot amount R2: without an OpenAI key the GPT amount is null and the total is Gemini");
             Check(s.Details == "ロボット 今月 ¥150（概算）" + Dot + "Gemini ¥150" + Dot + "GPT 未設定" + Dot + "今日 ¥15", "robot provider H2: details");
         });
 
@@ -884,6 +1207,23 @@ internal static class Program
             Check(s.Windows[1].Value == "—" && s.Windows[1].UsedPercent is null && s.Windows[1].Summary == "請求の書き出し（BigQuery）が未設定", "robot provider H3: Gemini window is not configured");
             Check(Near(s.Windows[2].UsedPercent!.Value, 100) && net.Google.Requests.Count == 0, "robot provider H3: no request goes to Google");
             Check(s.Details == "ロボット 今月 ¥62（概算）" + Dot + "Gemini 未設定" + Dot + "GPT ¥62" + Dot + "今日 ¥17", "robot provider H3: details");
+            Check(s.Windows[1].Amount is null && Near(s.Windows[0].Amount!.Value, 61.5), "robot amount R3: without Gemini settings the Gemini amount is null and the total is GPT");
+        });
+
+        // R5 Gemini の端数のある額（USD 1.01 × 150 = 151.5 円）
+        WithRobotConfig(null, true, env =>
+        {
+            using var http = new HttpClient(new Both { Google = { QueryBody = BqOk("1.01", "0", "USD") } });
+            var s = FetchRobot(env, http);
+            Check(Near(s.Windows[1].Amount!.Value, 151.5), "robot amount R5: the Gemini amount is not rounded");
+        });
+
+        // R4 どちらの額も取れていない（OpenAI は失敗、Gemini は未設定）
+        WithRobotConfig("test-admin-key", false, env =>
+        {
+            using var http = new HttpClient(new Both { OpenAI = { CostsStatus = 401 } });
+            var s = FetchRobot(env, http);
+            Check(s.Windows[0].Amount is null && s.Windows[0].Value == "¥0", "robot amount R4: with no amount at all the total amount is null");
         });
 
         // H4 どちらも設定なし

@@ -5,23 +5,42 @@ namespace CodexBarWindows.Services;
 
 /// <summary>
 /// 丸型LCDの残量計（device/firmware）へ送る1行を作る。
-/// 形式: U,Claude5時間枠の使用%,リセットまでの分,Claude週枠の使用%,-1,-1,-1（後ろの 3 つは旧 Codex の欄）
-/// アプリの表示と同じく「使った割合」を送る（2026-12-19 本人の指定。以前は残りを送っていた）。
-/// 分からない値は -1。Codex は 2026-12-21 に外した（ChatGPT と枠が統合され、ローカルの記録では正しく取れない）。
-/// 古い残量計でも崩れないよう 1 行の形は変えず、Codex の 3 つは常に -1 を送る。
+/// 形式（値は 10 個）:
+/// U,Claude5時間%,Claudeリセットまでの分,Claude週%,GPT5時間%,GPTリセットまでの分,GPT週%,Fable週%,ロボット今月の円,Geminiの円,OpenAI APIの円
+/// 割合はアプリの表示と同じく「使った割合」を送る（2026-12-19 本人の指定。以前は残りを送っていた）。
+/// GPT は ChatGPT と Codex の共用枠。分からない値は -1。
+/// 1 行は最大 51 字（U,100,20000,100,100,20000,100,100,99999,99999,99999）。
 /// </summary>
 internal static class GaugeLine
 {
     private const int Unknown = -1;
     private const int MaxResetMinutes = 20000;
+    private const int MaxYen = 99999;
 
     public static string Build(IReadOnlyList<ProviderSnapshot> snapshots, DateTimeOffset now)
     {
-        var claude = Fields(snapshots.FirstOrDefault(snapshot => snapshot.ProviderId == "claude"), now);
+        var claudeSnapshot = snapshots.FirstOrDefault(snapshot => snapshot.ProviderId == "claude");
+        var claude = Fields(claudeSnapshot, now);
+        var gpt = Fields(snapshots.FirstOrDefault(snapshot => snapshot.ProviderId == ChatGptUsageProvider.ProviderId), now);
+        var fable = UsedPercent(claudeSnapshot?.Windows.FirstOrDefault(window =>
+            window.Kind == WindowKind.ModelWeekly && window.Name.Contains("Fable", StringComparison.OrdinalIgnoreCase)), now);
+        var robot = snapshots.FirstOrDefault(snapshot => snapshot.ProviderId == RobotUsageProvider.ProviderId);
+        var total = Yen(robot?.Windows.FirstOrDefault(window => window.Kind == WindowKind.RobotTotal));
+        var gemini = Yen(RobotPart(robot, "Gemini"));
+        var openAi = Yen(RobotPart(robot, "GPT"));
         return string.Create(
             CultureInfo.InvariantCulture,
-            $"U,{claude.Used5},{claude.ResetMinutes},{claude.Used7},{Unknown},{Unknown},{Unknown}");
+            $"U,{claude.Used5},{claude.ResetMinutes},{claude.Used7},{gpt.Used5},{gpt.ResetMinutes},{gpt.Used7},{fable},{total},{gemini},{openAi}");
     }
+
+    private static UsageWindow? RobotPart(ProviderSnapshot? robot, string namePrefix) =>
+        robot?.Windows.FirstOrDefault(window =>
+            window.Kind == WindowKind.RobotPart && window.Name.StartsWith(namePrefix, StringComparison.Ordinal));
+
+    private static int Yen(UsageWindow? window) =>
+        window?.Amount is double amount
+            ? (int)Math.Clamp(Math.Round(amount, MidpointRounding.AwayFromZero), 0, MaxYen)
+            : Unknown;
 
     private static (int Used5, int ResetMinutes, int Used7) Fields(ProviderSnapshot? snapshot, DateTimeOffset now)
     {

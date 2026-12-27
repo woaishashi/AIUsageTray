@@ -194,7 +194,7 @@ internal sealed class RobotUsageProvider : IUsageProvider
 
         var windows = new List<UsageWindow>
         {
-            new("今月の合計", totalSummary, null, total / MonthlyLimitYen * 100, WindowKind.RobotTotal, Yen(total)),
+            new("今月の合計", totalSummary, null, total / MonthlyLimitYen * 100, WindowKind.RobotTotal, Yen(total), geminiYen is null && gptYen is null ? null : total),
             GeminiWindow(g, geminiYen, total),
             GptWindow(o, gptYen, total)
         };
@@ -244,7 +244,7 @@ internal sealed class RobotUsageProvider : IUsageProvider
                 : g.Cost!.Currency == "USD"
                     ? $"Google の請求 ${g.Cost.MonthCost.ToString("0.00", CultureInfo.InvariantCulture)} × {UsdJpy.ToString("0", CultureInfo.InvariantCulture)} 円（半日〜1 日遅れ）"
                     : "Google の請求（半日〜1 日遅れ）";
-            return new UsageWindow(Name, summary, null, Share(value, total), WindowKind.RobotPart, Yen(value));
+            return new UsageWindow(Name, summary, null, Share(value, total), WindowKind.RobotPart, Yen(value), value);
         }
 
         var text = g.State switch
@@ -267,7 +267,7 @@ internal sealed class RobotUsageProvider : IUsageProvider
             var dollars = o.Cost!.TotalCost.ToString("0.00", CultureInfo.InvariantCulture);
             var rate = UsdJpy.ToString("0", CultureInfo.InvariantCulture);
             return new UsageWindow(Name, $"OpenAI の請求 ${dollars} × {rate} 円" + TokenText(o.Usage?.InputTokens, o.Usage?.OutputTokens),
-                null, Share(value, total), WindowKind.RobotPart, Yen(value));
+                null, Share(value, total), WindowKind.RobotPart, Yen(value), value);
         }
 
         var summary = o.State switch
